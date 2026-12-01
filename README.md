@@ -15,8 +15,8 @@ otp.verify("registration", email, typedCode); // returns normally if right; neve
 The subject is compared exactly. Normalize it before both calls (lower-case an email, say), or each
 spelling gets limits of its own.
 
-With the device and network address, a code works only from that device, and
-requests are limited per device and per address too:
+With a device and network address, a code works only from that device, and requests are also
+limited per device and per address:
 
 ```java
 var request = new OtpRequest("sign-up", phone, deviceId, clientIp);
@@ -35,9 +35,9 @@ Listen for `OtpLocked` (an application event) to tell the customer about a locko
 | two requests check the same code at once | one is accepted, the other gets `OTP_EXPIRED` |
 | a code is checked in another flow | `OTP_EXPIRED`: each flow has its own codes and limits |
 | a code is checked from another device | `OTP_INVALID`, and it counts as a wrong code |
-| a code is typed in lower case | accepted: codes are compared in upper case |
-| the stored entry is not a hash (or not a string) | `OTP_EXPIRED`, as if missing |
-| `max-attempts` wrong codes in a row, across codes | the subject is locked for `lockout` (until the send window ends without it): no new code, not even the right one. That wrong code gets `OTP_ATTEMPTS_EXCEEDED` and `OtpLocked` is published |
+| a code is typed in lower case | accepted |
+| the stored entry can't be read | `OTP_EXPIRED`, as if missing |
+| `max-attempts` wrong codes in a row, across codes | locked for `lockout` (else until the send window ends): no new code, not even the right one. That last wrong code already gets `OTP_ATTEMPTS_EXCEEDED`, and `OtpLocked` is published |
 | `max-sends` codes in a send window | no more codes until the window ends |
 | a code was sent less than `resend-after` ago, or less than `send-waits[n]` after the nth | no new code yet |
 | a device or address reaches its own `max-sends` or wait | no new code for any subject from it |
@@ -54,15 +54,15 @@ Listen for `OtpLocked` (an application event) to tell the customer about a locko
 | `<key-prefix>:<flow>:device:{<device hash>}:sends`, `…:last` | the same for a device; `address` for a network address |
 
 Every hash is HMAC-SHA256 keyed with `org4j.otp.secret`, with `code:`, `subject:`, `device:` or
-`address:` before hashing, so nothing stored can be read back. A code bound to a device has the
-device in its hash. Hashes are compared in constant time. A subject's keys share one hash tag, so
-the scripts run on a Valkey Cluster too.
+`address:` before hashing, so nothing stored can be read back; a code's hash includes its device.
+Hashes are compared in constant time. A subject's keys share one hash tag, so the scripts run on a
+Valkey Cluster too.
 
 ## Properties
 
 The first eight have no default: each is the service's policy, so the service sets every one. The
-rest are optional; unset, the library behaves as 1.0.0 did. A missing or unworkable value stops
-startup, naming the property.
+rest are optional and, unset, keep 1.0.0's behaviour. A missing or unworkable value stops startup,
+naming the property.
 
 | Property | What |
 |---|---|
@@ -96,8 +96,7 @@ concurrent requests can pass the same last slot.
 
 ## Customer identity (SRS-IDENTITY)
 
-With these properties the library meets the code rules of
-[org4j/identity's SRS](https://github.com/org4j/identity/blob/1.x/docs/srs.md):
+The code rules of [org4j/identity's SRS](https://github.com/org4j/identity/blob/1.x/docs/srs.md):
 
 ```yaml
 org4j.otp:
@@ -110,7 +109,7 @@ org4j.otp:
   max-sends: 100         # no hard cap in BRL-04; the waits below bound it
   resend-after: 59s      # no new code while one is valid
   send-waits: {3: 5m, 5: 15m, 7: 60m}
-  devices: {max-sends: 10, resend-after: 59s}  # per device and per address: values are policy
+  devices: {max-sends: 10, resend-after: 59s}  # the SRS sets no numbers for these two
   addresses: {max-sends: 50, resend-after: 0s}
 ```
 
@@ -122,8 +121,7 @@ org4j.otp:
 | FR-04 | `resend-after` and `send-waits` per phone, `devices` and `addresses` apart |
 | ERR-01 – ERR-03 | `OTP_INVALID` / `OTP_EXPIRED`, `OTP_ATTEMPTS_EXCEEDED`, `OTP_RESEND_TOO_EARLY` / `OTP_SEND_LIMIT`, each with Retry-After where there is a wait |
 
-FR-05 (step tokens), FR-06 and FR-07 (which provider sends the code, and its text) stay with the
-identity service. The integration tests named `fr01…` to `fr04…` check each row against a real Valkey.
+FR-05 to FR-07 are the identity service's. Integration tests `fr01…` to `fr04…` check each row.
 
 ## Metrics
 

@@ -17,8 +17,6 @@ public final class OtpConstants {
   static final String HASH_ALGORITHM = "HmacSHA256";
   static final String HASH_CODE = "code:";
   static final String HASH_SUBJECT = "subject:";
-  static final String HASH_DEVICE = "device:";
-  static final String HASH_ADDRESS = "address:";
   static final String HASH_BOUND_TO = ":device:";
 
   static final String DIGITS = "0123456789";
@@ -35,6 +33,9 @@ public final class OtpConstants {
   static final String TAG_REASON = "reason";
 
   static final String LOG_UNAVAILABLE = "One-time codes unavailable: {}";
+  static final String LOG_NOT_COUNTED =
+      "A code was sent but not counted for its device or address: {}";
+  static final String LOG_LOCKED_UNHANDLED = "A lockout listener failed: {}";
   static final String SECRET_MISSING =
       "Set org4j.otp.secret: codes are stored as HMACs keyed with it.";
 

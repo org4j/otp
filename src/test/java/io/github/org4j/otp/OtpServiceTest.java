@@ -113,6 +113,24 @@ class OtpServiceTest {
     }
 
     @Test
+    void aFailingLockoutListenerStillAnswersTheLockout(CapturedOutput output) {
+      var failing =
+          new OtpService(
+              valkey,
+              properties("test-secret", 6),
+              meters,
+              event -> {
+                throw new IllegalStateException("sms down");
+              });
+      scriptAnswers(-3, 900_000);
+      assertRefused(
+          () -> failing.verify("f", "s", "123456"),
+          OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED,
+          900_000);
+      assertThat(output).contains("A lockout listener failed: sms down");
+    }
+
+    @Test
     void aCodeIsHashedTheSameInAnyLetterCase() {
       scriptAnswers(1, 0);
       otp.verify("f", "s", "abc234");

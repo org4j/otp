@@ -104,14 +104,8 @@ public class OtpService {
    *     OtpExceptionStatus#OTP_UNAVAILABLE} without Valkey
    */
   public IssuedCode issue(OtpRequest request) {
-    var device = limited(request.device(), properties.devices());
-    var address = limited(request.address(), properties.addresses());
-    if (device != null) {
-      check(request.flow(), OtpConstants.KEY_DEVICE, OtpConstants.HASH_DEVICE, device);
-    }
-    if (address != null) {
-      check(request.flow(), OtpConstants.KEY_ADDRESS, OtpConstants.HASH_ADDRESS, address);
-    }
+    var limits = limits(request);
+    limits.forEach(this::check);
     var code = randomCode();
     var args = new ArrayList<Object>();
     args.add(String.valueOf(properties.maxSends()));
@@ -143,12 +137,7 @@ public class OtpService {
               .increment();
     }
     // The code is out: a failure to count it must not withhold it.
-    if (device != null) {
-      record(request.flow(), OtpConstants.KEY_DEVICE, OtpConstants.HASH_DEVICE, device);
-    }
-    if (address != null) {
-      record(request.flow(), OtpConstants.KEY_ADDRESS, OtpConstants.HASH_ADDRESS, address);
-    }
+    limits.forEach(this::record);
     return new IssuedCode(code, Instant.now().plus(properties.ttl()));
   }
 
@@ -190,22 +179,24 @@ public class OtpService {
       case -2 -> throw rejected(flow, refused(OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED, result));
       case -3 -> {
         var e = refused(OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED, result);
-        locked.accept(
-            new OtpLocked(flow, request.subject(), Instant.now().plus(e.getRetryAfter())));
+        // A failing listener must not turn the lockout answer into another error.
+        try {
+          locked.accept(
+              new OtpLocked(flow, request.subject(), Instant.now().plus(e.getRetryAfter())));
+        } catch (RuntimeException failure) {
+          log.warn(OtpConstants.LOG_LOCKED_UNHANDLED, failure.getMessage(), failure);
+        }
         throw rejected(flow, e);
       }
       default -> throw rejected(flow, new GeneralException(OtpExceptionStatus.OTP_EXPIRED));
     }
   }
 
-  private void check(String flow, String kind, String hashPrefix, Limited limited) {
+  private void check(Limited limited) {
     var result =
         run(
             () ->
-                valkey.execute(
-                    CHECK,
-                    limitKeys(flow, kind, hashPrefix + limited.value()),
-                    String.valueOf(limited.limit().maxSends())));
+                valkey.execute(CHECK, limited.keys(), String.valueOf(limited.limit().maxSends())));
     switch (status(result)) {
       case -1 -> throw refused(OtpExceptionStatus.OTP_SEND_LIMIT, result);
       case -2 -> throw refused(OtpExceptionStatus.OTP_RESEND_TOO_EARLY, result);
@@ -213,23 +204,42 @@ public class OtpService {
     }
   }
 
-  private void record(String flow, String kind, String hashPrefix, Limited limited) {
+  private void record(Limited limited) {
     var args = new ArrayList<Object>();
     args.add(String.valueOf(properties.sendWindow().toMillis()));
     args.add(String.valueOf(limited.limit().resendAfter().toMillis()));
     args.addAll(waits(limited.limit().sendWaits()));
     try {
-      valkey.execute(RECORD, limitKeys(flow, kind, hashPrefix + limited.value()), args.toArray());
+      valkey.execute(RECORD, limited.keys(), args.toArray());
     } catch (RuntimeException e) {
-      log.warn(OtpConstants.LOG_UNAVAILABLE, e.getMessage(), e);
+      log.warn(OtpConstants.LOG_NOT_COUNTED, e.getMessage(), e);
     }
   }
 
-  private record Limited(String value, OtpProperties.Limit limit) {}
+  private record Limited(List<String> keys, OtpProperties.Limit limit) {}
 
-  private static @Nullable Limited limited(
-      @Nullable String value, OtpProperties.@Nullable Limit limit) {
-    return value == null || limit == null ? null : new Limited(value, limit);
+  private List<Limited> limits(OtpRequest request) {
+    var limits = new ArrayList<Limited>(2);
+    if (request.device() != null && properties.devices() != null) {
+      limits.add(
+          limited(request.flow(), OtpConstants.KEY_DEVICE, request.device(), properties.devices()));
+    }
+    if (request.address() != null && properties.addresses() != null) {
+      limits.add(
+          limited(
+              request.flow(), OtpConstants.KEY_ADDRESS, request.address(), properties.addresses()));
+    }
+    return limits;
+  }
+
+  private Limited limited(String flow, String kind, String value, OtpProperties.Limit limit) {
+    var keys =
+        keys(
+            flow + ":" + kind,
+            hash(kind + ":" + value),
+            OtpConstants.KEY_SENDS,
+            OtpConstants.KEY_LAST);
+    return new Limited(keys, limit);
   }
 
   private static List<String> waits(@Nullable Map<Integer, Duration> waits) {
@@ -289,10 +299,6 @@ public class OtpService {
 
   private List<String> subjectKeys(OtpRequest request, String... parts) {
     return keys(request.flow(), hash(OtpConstants.HASH_SUBJECT + request.subject()), parts);
-  }
-
-  private List<String> limitKeys(String flow, String kind, String value) {
-    return keys(flow + ":" + kind, hash(value), OtpConstants.KEY_SENDS, OtpConstants.KEY_LAST);
   }
 
   private List<String> keys(String namespace, String hashed, String... parts) {
