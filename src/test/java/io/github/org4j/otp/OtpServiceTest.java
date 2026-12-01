@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -14,6 +15,7 @@ import io.github.org4j.valkey.ValkeyKeys;
 import io.github.org4j.valkey.ValkeyScript;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -101,6 +103,43 @@ class OtpServiceTest {
     }
 
     @Test
+    void theWrongCodeThatLocksTellsTheApp() {
+      var events = new ArrayList<OtpLocked>();
+      var told = new OtpService(valkey, properties("test-secret", 6), meters, events::add);
+      scriptAnswers(-3, 900_000);
+      assertRefused(
+          () -> told.verify("f", "s", "123456"), OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED, 900_000);
+      assertThat(events).singleElement().satisfies(e -> assertThat(e.subject()).isEqualTo("s"));
+    }
+
+    @Test
+    void aCodeIsHashedTheSameInAnyLetterCase() {
+      scriptAnswers(1, 0);
+      otp.verify("f", "s", "abc234");
+      otp.verify("f", "s", "ABC234");
+      @SuppressWarnings("unchecked")
+      ArgumentCaptor<Object[]> args = ArgumentCaptor.forClass(Object[].class);
+      verify(valkey, times(2))
+          .execute(ArgumentMatchers.<ValkeyScript<List<Long>>>any(), anyList(), args.capture());
+      assertThat(args.getAllValues().get(0)[2]).isEqualTo(args.getAllValues().get(1)[2]);
+    }
+
+    @Test
+    void aStepTokenNeedsItsLifetime() {
+      assertThatThrownBy(() -> otp.verifyForStep(new OtpRequest("f", "s", "d", null), "123456"))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("org4j.otp.step-ttl");
+    }
+
+    @Test
+    void aStepTokenThatIsNotThereIsRefused() {
+      scriptAnswers(0, 0);
+      assertRejected(
+          () -> otp.spendStep(new OtpRequest("f", "s", "d", null), "token"),
+          OtpExceptionStatus.OTP_STEP_INVALID);
+    }
+
+    @Test
     void aLockedSubjectWaitsForTheWindow() {
       scriptAnswers(-2, 30_000);
       assertRefused(
@@ -135,6 +174,29 @@ class OtpServiceTest {
                   assertThat(e.getStatus())
                       .isEqualTo(ValkeyExceptionStatus.VALKEY_INVALID_ARGUMENT));
     }
+  }
+
+  @Test
+  void anAlphabetThatRepeatsRefusesToStart() {
+    var repeats =
+        new OtpProperties(
+            "test-secret",
+            6,
+            Duration.ofMinutes(5),
+            5,
+            3,
+            Duration.ofMinutes(15),
+            Duration.ZERO,
+            "otp",
+            "AAB",
+            null,
+            null,
+            null,
+            null,
+            null);
+    assertThatThrownBy(() -> new OtpService(valkey, repeats, meters))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("org4j.otp.alphabet");
   }
 
   @Test

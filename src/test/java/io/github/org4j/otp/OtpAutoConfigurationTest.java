@@ -111,6 +111,53 @@ class OtpAutoConfigurationTest {
           .run(context -> assertThat(context).hasFailed());
     }
 
+    @ParameterizedTest
+    @CsvSource({
+      "alphabet, abcdef",
+      "alphabet, 0",
+      "alphabet, 0123456789АБ",
+      "alphabet, 0123456780",
+      "lockout, 0s",
+      "send-waits[0], 1m",
+      "send-waits[3], -1s",
+      "devices.max-sends, 0",
+      "addresses.resend-after, -1s",
+      "step-ttl, 0s"
+    })
+    void anUnworkableOptionalLimitStopsStartup(String property, String value) {
+      runner
+          .withPropertyValues(LIMITS)
+          .withPropertyValues(
+              "org4j.otp.devices.max-sends=5",
+              "org4j.otp.devices.resend-after=0s",
+              "org4j.otp.addresses.max-sends=5",
+              "org4j.otp.addresses.resend-after=0s")
+          .withPropertyValues("org4j.otp." + property + "=" + value)
+          .run(context -> assertThat(context).hasFailed());
+    }
+
+    @Test
+    void theIdentityRulesStart() {
+      runner
+          .withPropertyValues(LIMITS)
+          .withPropertyValues(
+              "org4j.otp.alphabet=23456789ABCDEFGHJKLMNPQRSTUVWXYZ",
+              "org4j.otp.lockout=15m",
+              "org4j.otp.send-waits[1]=59s",
+              "org4j.otp.send-waits[3]=5m",
+              "org4j.otp.send-waits[5]=15m",
+              "org4j.otp.send-waits[7]=60m",
+              "org4j.otp.devices.max-sends=10",
+              "org4j.otp.devices.resend-after=59s",
+              "org4j.otp.addresses.max-sends=50",
+              "org4j.otp.addresses.resend-after=0s",
+              "org4j.otp.step-ttl=5m")
+          .run(
+              context ->
+                  assertThat(context.getBean(OtpProperties.class).sendWaits())
+                      .containsEntry(7, Duration.ofMinutes(60)));
+    }
+
     // Valkey counts in milliseconds: a send window of 0 ms deletes the counters as they are
     // written, so no limit holds, and a lifetime of 0 ms makes every issue fail.
     @ParameterizedTest

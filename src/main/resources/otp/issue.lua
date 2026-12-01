@@ -1,8 +1,9 @@
 -- Issue a code atomically. KEYS: sends, code, attempts, last.
--- ARGV: max sends, send window (ms), code hash, code lifetime (ms), max attempts, resend after (ms).
+-- ARGV: max sends, send window (ms), code hash, code lifetime (ms), max attempts, resend after (ms),
+-- then pairs of (nth code, wait in ms after it) from send-waits.
 -- Returns {sends, 0} on success, or {refusal, ms until it lifts}: -1 = send limit, -2 = too early
 -- after the last code, -3 = locked by too many wrong codes. A new code never resets the attempts, so
--- a lockout lasts until its window ends.
+-- a lockout lasts until it lifts.
 local attempts = tonumber(redis.call('GET', KEYS[3]) or '0')
 if attempts >= tonumber(ARGV[5]) then
   return {-3, redis.call('PTTL', KEYS[3])}
@@ -19,7 +20,13 @@ if sends > tonumber(ARGV[1]) then
   return {-1, redis.call('PTTL', KEYS[1])}
 end
 redis.call('SET', KEYS[2], ARGV[3], 'PX', ARGV[4])
-if tonumber(ARGV[6]) > 0 then
-  redis.call('SET', KEYS[4], '1', 'PX', ARGV[6])
+local next = tonumber(ARGV[6])
+for i = 7, #ARGV, 2 do
+  if sends >= tonumber(ARGV[i]) then
+    next = math.max(next, tonumber(ARGV[i + 1]))
+  end
+end
+if next > 0 then
+  redis.call('SET', KEYS[4], '1', 'PX', next)
 end
 return {sends, 0}

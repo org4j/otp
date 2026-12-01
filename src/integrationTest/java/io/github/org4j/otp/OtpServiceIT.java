@@ -5,14 +5,20 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.org4j.error.GeneralException;
 import io.github.org4j.valkey.ValkeyAutoConfiguration;
+import io.github.org4j.valkey.ValkeyKeys;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.net.ServerSocket;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Locale;
 import java.util.ResourceBundle;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -23,6 +29,7 @@ import org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfigurat
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -142,10 +149,13 @@ class OtpServiceIT {
     @Test
     void wrongCodesLockAfterTheLimit() {
       var code = otp.issue(FLOW, EMAIL);
-      for (int i = 0; i < 3; i++) {
+      for (int i = 0; i < 2; i++) {
         assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, wrong(code)))
             .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_INVALID));
       }
+      assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, wrong(code)))
+          .as("the wrong code that locks says how long to wait")
+          .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED));
       assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, code))
           .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED))
           .satisfies(e -> assertThat(((GeneralException) e).getRetryAfter()).isPositive());
@@ -175,7 +185,7 @@ class OtpServiceIT {
       }
       var second = otp.issue(FLOW, EMAIL);
       assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, wrong(second)))
-          .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_INVALID));
+          .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED));
       assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, second))
           .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED));
     }
@@ -227,6 +237,171 @@ class OtpServiceIT {
     }
   }
 
+  // The identity service's rules: SRS-IDENTITY FR-01 to FR-05, BRD BRL-02 to BRL-04.
+  @Nested
+  class IdentityRules {
+
+    private static final String SIGN_UP = "sign-up";
+    private static final String PHONE = "+998901234567";
+    private static final String[] RULES = {
+      "org4j.otp.alphabet=23456789ABCDEFGHJKLMNPQRSTUVWXYZ",
+      "org4j.otp.length=6",
+      "org4j.otp.ttl=59s",
+      "org4j.otp.max-attempts=3",
+      "org4j.otp.lockout=15m",
+      "org4j.otp.max-sends=100",
+      "org4j.otp.send-window=24h",
+      "org4j.otp.resend-after=0s",
+      "org4j.otp.step-ttl=5m"
+    };
+
+    private static OtpRequest from(String device) {
+      return new OtpRequest(SIGN_UP, PHONE, device, "10.0.0.1");
+    }
+
+    @Test
+    void fr01CodesUseTheAlphabetAndReturnTheirExpiry() {
+      withService(
+          RULES,
+          service -> {
+            var before = Instant.now();
+            var issued = service.issue(from("phone-a"));
+            assertThat(issued.code()).matches("[2-9A-HJ-NP-Z]{6}");
+            assertThat(issued.expiresAt())
+                .isBetween(before.plusSeconds(58), Instant.now().plusSeconds(60));
+          });
+    }
+
+    @Test
+    void fr02ACodeWorksInAnyLetterCaseOnlyOnItsDevice() {
+      withService(
+          RULES,
+          service -> {
+            var code = service.issue(from("phone-a")).code();
+            assertThatThrownBy(() -> service.verify(from("phone-b"), code))
+                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_INVALID));
+            service.verify(from("phone-a"), code.toLowerCase(Locale.ROOT));
+          });
+    }
+
+    @Test
+    void fr02AnEntryThatCannotBeReadIsMissing() {
+      withService(
+          RULES,
+          service -> {
+            service.issue(from("phone-a"));
+            var key = redis.keys("otp:" + SIGN_UP + ":*:code").iterator().next();
+            redis.opsForValue().set(key, "not a hash");
+            assertThatThrownBy(() -> service.verify(from("phone-a"), "ABCDEF"))
+                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_EXPIRED));
+            redis.delete(key);
+            redis.opsForList().leftPush(key, "a list");
+            assertThatThrownBy(() -> service.verify(from("phone-a"), "ABCDEF"))
+                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_EXPIRED));
+          });
+    }
+
+    @Test
+    void fr03ThreeWrongCodesLockForFifteenMinutesAndTellTheApp() {
+      withContext(
+          RULES,
+          context -> {
+            var events = new ArrayList<OtpLocked>();
+            var service =
+                new OtpService(
+                    context.getBean(ValkeyKeys.class),
+                    context.getBean(OtpProperties.class),
+                    new SimpleMeterRegistry(),
+                    events::add);
+            var code = service.issue(from("phone-a")).code();
+            for (int i = 0; i < 2; i++) {
+              assertThatThrownBy(() -> service.verify(from("phone-a"), wrong(code)))
+                  .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_INVALID));
+            }
+            assertThatThrownBy(() -> service.verify(from("phone-a"), wrong(code)))
+                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED))
+                .satisfies(
+                    e ->
+                        assertThat(((GeneralException) e).getRetryAfter())
+                            .isGreaterThan(Duration.ofMinutes(14))
+                            .isLessThanOrEqualTo(Duration.ofMinutes(15)));
+            assertThat(events)
+                .singleElement()
+                .satisfies(
+                    event -> {
+                      assertThat(event.flow()).isEqualTo(SIGN_UP);
+                      assertThat(event.subject()).isEqualTo(PHONE);
+                      assertThat(event.until()).isAfter(Instant.now().plus(Duration.ofMinutes(14)));
+                    });
+            assertThatThrownBy(() -> service.issue(from("phone-a")))
+                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED));
+          });
+    }
+
+    @Test
+    void fr04TheWaitGrowsWithTheCodesSent() {
+      withService(
+          concat(RULES, "org4j.otp.resend-after=0s", "org4j.otp.send-waits[3]=5m"),
+          service -> {
+            for (int i = 0; i < 3; i++) {
+              service.issue(from("phone-a"));
+            }
+            assertThatThrownBy(() -> service.issue(from("phone-a")))
+                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_RESEND_TOO_EARLY))
+                .satisfies(
+                    e ->
+                        assertThat(((GeneralException) e).getRetryAfter())
+                            .isGreaterThan(Duration.ofMinutes(4))
+                            .isLessThanOrEqualTo(Duration.ofMinutes(5)));
+          });
+    }
+
+    @Test
+    void fr04OneDeviceAndOneAddressAreLimitedAcrossPhones() {
+      withService(
+          concat(
+              RULES,
+              "org4j.otp.devices.max-sends=2",
+              "org4j.otp.devices.resend-after=0s",
+              "org4j.otp.addresses.max-sends=10",
+              "org4j.otp.addresses.resend-after=1m"),
+          service -> {
+            service.issue(new OtpRequest(SIGN_UP, "+998900000001", "phone-a", "10.0.0.1"));
+            assertThatThrownBy(
+                    () ->
+                        service.issue(
+                            new OtpRequest(SIGN_UP, "+998900000002", "phone-b", "10.0.0.1")))
+                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_RESEND_TOO_EARLY));
+            service.issue(new OtpRequest(SIGN_UP, "+998900000003", "phone-a", "10.0.0.2"));
+            assertThatThrownBy(
+                    () ->
+                        service.issue(
+                            new OtpRequest(SIGN_UP, "+998900000004", "phone-a", "10.0.0.3")))
+                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_SEND_LIMIT));
+          });
+    }
+
+    @Test
+    void fr05AStepTokenWorksOnceForItsFlowPhoneAndDevice() {
+      withService(
+          RULES,
+          service -> {
+            var code = service.issue(from("phone-a")).code();
+            var token = service.verifyForStep(from("phone-a"), code);
+            assertThatThrownBy(() -> service.spendStep(from("phone-b"), token))
+                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_STEP_INVALID));
+            assertThatThrownBy(
+                    () ->
+                        service.spendStep(
+                            new OtpRequest("recovery", PHONE, "phone-a", null), token))
+                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_STEP_INVALID));
+            service.spendStep(from("phone-a"), token);
+            assertThatThrownBy(() -> service.spendStep(from("phone-a"), token))
+                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_STEP_INVALID));
+          });
+    }
+  }
+
   @Nested
   class Outages {
 
@@ -262,6 +437,10 @@ class OtpServiceIT {
   }
 
   private static void withService(String[] properties, Consumer<OtpService> test) {
+    withContext(properties, context -> test.accept(context.getBean(OtpService.class)));
+  }
+
+  private static void withContext(String[] properties, Consumer<ApplicationContext> test) {
     new ApplicationContextRunner()
         .withConfiguration(
             AutoConfigurations.of(
@@ -281,11 +460,16 @@ class OtpServiceIT {
             "org4j.otp.resend-after=0s",
             "org4j.otp.key-prefix=otp")
         .withPropertyValues(properties)
-        .run(context -> test.accept(context.getBean(OtpService.class)));
+        .run(test::accept);
+  }
+
+  private static String[] concat(String[] first, String... more) {
+    return Stream.concat(Arrays.stream(first), Arrays.stream(more)).toArray(String[]::new);
   }
 
   private static String wrong(String code) {
-    return code.equals("000000") ? "111111" : "000000";
+    var wrong = code.chars().allMatch(Character::isDigit) ? "000000" : "222222";
+    return code.equals(wrong) ? "333333" : wrong;
   }
 
   private static void assertStatus(Throwable e, OtpExceptionStatus status) {
