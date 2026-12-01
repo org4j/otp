@@ -1,17 +1,27 @@
 package io.github.org4j.otp;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import io.github.org4j.error.GeneralException;
 import io.github.org4j.valkey.ValkeyKeys;
+import io.github.org4j.valkey.ValkeyScript;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.mockito.ArgumentMatchers;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.event.EventListener;
 
 class OtpAutoConfigurationTest {
 
@@ -31,6 +41,15 @@ class OtpAutoConfigurationTest {
           .withConfiguration(AutoConfigurations.of(OtpAutoConfiguration.class))
           .withBean(ValkeyKeys.class, () -> mock(ValkeyKeys.class));
 
+  static class Heard {
+    final List<OtpLocked> events = new ArrayList<>();
+
+    @EventListener
+    void on(OtpLocked event) {
+      events.add(event);
+    }
+  }
+
   @Nested
   class Startup {
 
@@ -39,6 +58,28 @@ class OtpAutoConfigurationTest {
       runner
           .withPropertyValues(LIMITS)
           .run(context -> assertThat(context).hasSingleBean(OtpService.class));
+    }
+
+    @Test
+    void aLockoutReachesTheAppsListeners() {
+      var valkey = mock(ValkeyKeys.class);
+      when(valkey.execute(
+              ArgumentMatchers.<ValkeyScript<List<Long>>>any(), anyList(), any(Object[].class)))
+          .thenReturn(List.of(-3L, 60_000L));
+      new ApplicationContextRunner()
+          .withConfiguration(AutoConfigurations.of(OtpAutoConfiguration.class))
+          .withBean(ValkeyKeys.class, () -> valkey)
+          .withBean(Heard.class)
+          .withPropertyValues(LIMITS)
+          .run(
+              context -> {
+                assertThatThrownBy(
+                        () -> context.getBean(OtpService.class).verify("f", "s", "123456"))
+                    .isInstanceOf(GeneralException.class);
+                assertThat(context.getBean(Heard.class).events)
+                    .singleElement()
+                    .satisfies(event -> assertThat(event.subject()).isEqualTo("s"));
+              });
     }
 
     @Test

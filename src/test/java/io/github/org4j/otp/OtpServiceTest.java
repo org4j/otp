@@ -15,6 +15,7 @@ import io.github.org4j.valkey.ValkeyKeys;
 import io.github.org4j.valkey.ValkeyScript;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Nested;
@@ -128,6 +129,12 @@ class OtpServiceTest {
           OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED,
           900_000);
       assertThat(output).contains("A lockout listener failed: sms down");
+    }
+
+    @Test
+    void aLockoutPrintsWithoutItsSubject() {
+      assertThat(new OtpLocked("f", "+998901234567", Instant.EPOCH).toString())
+          .doesNotContain("998901234567");
     }
 
     @Test

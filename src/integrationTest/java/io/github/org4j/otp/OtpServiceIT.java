@@ -155,7 +155,8 @@ class OtpServiceIT {
       }
       assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, wrong(code)))
           .as("the wrong code that locks says how long to wait")
-          .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED));
+          .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED))
+          .satisfies(e -> assertThat(((GeneralException) e).getRetryAfter()).isPositive());
       assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, code))
           .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED))
           .satisfies(e -> assertThat(((GeneralException) e).getRetryAfter()).isPositive());
@@ -340,7 +341,7 @@ class OtpServiceIT {
     @Test
     void fr04TheWaitGrowsWithTheCodesSent() {
       withService(
-          concat(RULES, "org4j.otp.resend-after=0s", "org4j.otp.send-waits[3]=5m"),
+          concat(RULES, "org4j.otp.send-waits[3]=5m"),
           service -> {
             for (int i = 0; i < 3; i++) {
               service.issue(from("phone-a"));
@@ -447,8 +448,7 @@ class OtpServiceIT {
   }
 
   private static String wrong(String code) {
-    var wrong = code.chars().allMatch(Character::isDigit) ? "000000" : "222222";
-    return code.equals(wrong) ? "333333" : wrong;
+    return code.equals("222222") ? "333333" : "222222";
   }
 
   private static void assertStatus(Throwable e, OtpExceptionStatus status) {
