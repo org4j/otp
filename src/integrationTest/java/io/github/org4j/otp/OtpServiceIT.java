@@ -237,7 +237,7 @@ class OtpServiceIT {
     }
   }
 
-  // The identity service's rules: SRS-IDENTITY FR-01 to FR-05, BRD BRL-02 to BRL-04.
+  // The identity service's rules: SRS-IDENTITY FR-01 to FR-04, BRD BRL-02 to BRL-04.
   @Nested
   class IdentityRules {
 
@@ -251,8 +251,7 @@ class OtpServiceIT {
       "org4j.otp.lockout=15m",
       "org4j.otp.max-sends=100",
       "org4j.otp.send-window=24h",
-      "org4j.otp.resend-after=0s",
-      "org4j.otp.step-ttl=5m"
+      "org4j.otp.resend-after=0s"
     };
 
     private static OtpRequest from(String device) {
@@ -378,26 +377,6 @@ class OtpServiceIT {
                         service.issue(
                             new OtpRequest(SIGN_UP, "+998900000004", "phone-a", "10.0.0.3")))
                 .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_SEND_LIMIT));
-          });
-    }
-
-    @Test
-    void fr05AStepTokenWorksOnceForItsFlowPhoneAndDevice() {
-      withService(
-          RULES,
-          service -> {
-            var code = service.issue(from("phone-a")).code();
-            var token = service.verifyForStep(from("phone-a"), code);
-            assertThatThrownBy(() -> service.spendStep(from("phone-b"), token))
-                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_STEP_INVALID));
-            assertThatThrownBy(
-                    () ->
-                        service.spendStep(
-                            new OtpRequest("recovery", PHONE, "phone-a", null), token))
-                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_STEP_INVALID));
-            service.spendStep(from("phone-a"), token);
-            assertThatThrownBy(() -> service.spendStep(from("phone-a"), token))
-                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_STEP_INVALID));
           });
     }
   }

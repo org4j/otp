@@ -15,14 +15,13 @@ otp.verify("registration", email, typedCode); // returns normally if right; neve
 The subject is compared exactly. Normalize it before both calls (lower-case an email, say), or each
 spelling gets limits of its own.
 
-With the device and network address, a code and its step token work only from that device, and
+With the device and network address, a code works only from that device, and
 requests are limited per device and per address too:
 
 ```java
 var request = new OtpRequest("sign-up", phone, deviceId, clientIp);
-var issued = otp.issue(request);                  // issued.code() to send, issued.expiresAt() to show
-var step = otp.verifyForStep(request, typedCode); // a single-use token for the flow's next step
-otp.spendStep(request, step);                     // in that next step; OTP_STEP_INVALID otherwise
+var issued = otp.issue(request); // issued.code() to send, issued.expiresAt() to show
+otp.verify(request, typedCode);
 ```
 
 Listen for `OtpLocked` (an application event) to tell the customer about a lockout.
@@ -42,7 +41,6 @@ Listen for `OtpLocked` (an application event) to tell the customer about a locko
 | `max-sends` codes in a send window | no more codes until the window ends |
 | a code was sent less than `resend-after` ago, or less than `send-waits[n]` after the nth | no new code yet |
 | a device or address reaches its own `max-sends` or wait | no new code for any subject from it |
-| a step token is spent | it works once, in its flow, for its subject and device, for `step-ttl` |
 | Valkey can't be reached | nothing is issued or accepted, `OTP_UNAVAILABLE` |
 
 ## What Valkey keeps
@@ -53,13 +51,12 @@ Listen for `OtpLocked` (an application event) to tell the customer about a locko
 | `…:attempts` | wrong codes in this send window |
 | `…:sends` | codes sent in this send window |
 | `…:last` | set for the wait after a code |
-| `…:step` | hash of the current step token, for `step-ttl` |
 | `<key-prefix>:<flow>:device:{<device hash>}:sends`, `…:last` | the same for a device; `address` for a network address |
 
-Every hash is HMAC-SHA256 keyed with `org4j.otp.secret`, with `code:`, `subject:`, `device:`,
-`address:` or `step:` before hashing, so nothing stored can be read back. A code or step token bound to
-a device has the device in its hash. Hashes are compared in constant time. A subject's keys share one hash tag,
-so the scripts run on a Valkey Cluster too.
+Every hash is HMAC-SHA256 keyed with `org4j.otp.secret`, with `code:`, `subject:`, `device:` or
+`address:` before hashing, so nothing stored can be read back. A code bound to a device has the
+device in its hash. Hashes are compared in constant time. A subject's keys share one hash tag, so
+the scripts run on a Valkey Cluster too.
 
 ## Properties
 
@@ -82,7 +79,6 @@ startup, naming the property.
 | `org4j.otp.send-waits[n]` | wait after the nth code in a window, when longer than `resend-after` |
 | `org4j.otp.devices.max-sends`, `.resend-after`, `.send-waits[n]` | the same limits per device, across subjects |
 | `org4j.otp.addresses.max-sends`, `.resend-after`, `.send-waits[n]` | the same limits per network address |
-| `org4j.otp.step-ttl` | how long a step token is valid; needed by `verifyForStep` |
 
 Device and address limits are checked before the code and counted after it is issued, so a few
 concurrent requests can pass the same last slot.
@@ -96,7 +92,6 @@ concurrent requests can pass the same last slot.
 | `OTP_ATTEMPTS_EXCEEDED` | 429 | too many wrong codes in this window; `Retry-After` |
 | `OTP_SEND_LIMIT` | 429 | too many codes sent in this window; `Retry-After` |
 | `OTP_RESEND_TOO_EARLY` | 429 | a code was just sent; `Retry-After` |
-| `OTP_STEP_INVALID` | 400 | the step token is missing, spent, expired, or for another flow, subject or device |
 | `OTP_UNAVAILABLE` | 503 | Valkey can't be reached |
 
 ## Customer identity (SRS-IDENTITY)
@@ -117,7 +112,6 @@ org4j.otp:
   send-waits: {3: 5m, 5: 15m, 7: 60m}
   devices: {max-sends: 10, resend-after: 59s}  # per device and per address: values are policy
   addresses: {max-sends: 50, resend-after: 0s}
-  step-ttl: 5m           # SET-03
 ```
 
 | Row | Met by |
@@ -126,11 +120,10 @@ org4j.otp:
 | FR-02 | single use in one script, constant-time compare, any letter case, flow, phone and device; an unreadable entry is missing |
 | FR-03 | wrong codes per flow and phone across codes, `lockout`, cleared by a right code; `OtpLocked` for the SMS |
 | FR-04 | `resend-after` and `send-waits` per phone, `devices` and `addresses` apart |
-| FR-05 | `verifyForStep` and `spendStep`: single use, bound to flow (the next step), phone and device, for `step-ttl` |
-| ERR-01 – ERR-04 | `OTP_INVALID` / `OTP_EXPIRED`, `OTP_ATTEMPTS_EXCEEDED`, `OTP_RESEND_TOO_EARLY` / `OTP_SEND_LIMIT`, `OTP_STEP_INVALID`, each with Retry-After where there is a wait |
+| ERR-01 – ERR-03 | `OTP_INVALID` / `OTP_EXPIRED`, `OTP_ATTEMPTS_EXCEEDED`, `OTP_RESEND_TOO_EARLY` / `OTP_SEND_LIMIT`, each with Retry-After where there is a wait |
 
-FR-06 and FR-07 (which provider sends the code, and its text) stay with the identity service. The
-integration tests named `fr01…` to `fr05…` check each row against a real Valkey.
+FR-05 (step tokens), FR-06 and FR-07 (which provider sends the code, and its text) stay with the
+identity service. The integration tests named `fr01…` to `fr04…` check each row against a real Valkey.
 
 ## Metrics
 
@@ -153,4 +146,4 @@ In the app's meter registry, or the global one without it.
 | Command | Covers |
 |---|---|
 | `./gradlew test` | codes and keys, how every script answer becomes an error with `Retry-After`, Valkey down, the property checks |
-| `./gradlew integrationTest` | a real Valkey: single use under 20 concurrent checks, flows apart, nothing readable stored, lockout across codes, send limit, cooldown, Valkey down, counters, and FR-01 – FR-05 of the identity SRS |
+| `./gradlew integrationTest` | a real Valkey: single use under 20 concurrent checks, flows apart, nothing readable stored, lockout across codes, send limit, cooldown, Valkey down, counters, and FR-01 – FR-04 of the identity SRS |

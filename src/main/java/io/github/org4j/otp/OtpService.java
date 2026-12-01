@@ -12,7 +12,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -29,7 +28,7 @@ import org.slf4j.LoggerFactory;
 /**
  * Issues and checks one-time codes. Each call is one Lua script in Valkey, so the limits hold and a
  * code works once even under concurrent requests. Valkey keeps only keyed hashes of the code, the
- * subject, the device, the address and the step token.
+ * subject, the device and the address.
  *
  * <p>A flow ({@code "sign-up"}, {@code "recovery"}) has its own codes and limits, and names the
  * metrics. The subject is compared exactly: normalize it (lower-case an email, say) before every
@@ -45,8 +44,6 @@ public class OtpService {
   private static final ValkeyScript<List<Long>> VERIFY = script(OtpConstants.VERIFY_SCRIPT);
   private static final ValkeyScript<List<Long>> CHECK = script(OtpConstants.CHECK_SCRIPT);
   private static final ValkeyScript<List<Long>> RECORD = script(OtpConstants.RECORD_SCRIPT);
-  private static final ValkeyScript<List<Long>> STEP = script(OtpConstants.STEP_SCRIPT);
-  private static final ValkeyScript<List<Long>> SPEND = script(OtpConstants.SPEND_SCRIPT);
 
   private final ValkeyKeys valkey;
   private final OtpProperties properties;
@@ -201,51 +198,6 @@ public class OtpService {
     }
   }
 
-  /**
-   * Accepts the code as {@link #verify(OtpRequest, String)} does and returns a token that allows
-   * the flow's next step once, for {@code step-ttl}, to the same subject on the same device. It
-   * replaces the subject's earlier token in the flow.
-   *
-   * @throws IllegalStateException if {@code step-ttl} is not set
-   * @throws GeneralException as {@link #verify(OtpRequest, String)}
-   */
-  public String verifyForStep(OtpRequest request, String code) {
-    var ttl = properties.stepTtl();
-    if (ttl == null) {
-      throw new IllegalStateException(OtpConstants.STEP_TTL_MISSING);
-    }
-    verify(request, code);
-    var bytes = new byte[OtpConstants.STEP_TOKEN_BYTES];
-    RANDOM.nextBytes(bytes);
-    var token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-    run(
-        () ->
-            valkey.execute(
-                STEP,
-                subjectKeys(request, OtpConstants.KEY_STEP),
-                stepHash(token, request),
-                String.valueOf(ttl.toMillis())));
-    return token;
-  }
-
-  /**
-   * Spends a step token from {@link #verifyForStep}; returning normally means the step may go on.
-   *
-   * @throws GeneralException {@link OtpExceptionStatus#OTP_STEP_INVALID} if it is missing, spent,
-   *     expired, or for another flow, subject or device; {@link OtpExceptionStatus#OTP_UNAVAILABLE}
-   *     without Valkey
-   */
-  public void spendStep(OtpRequest request, String token) {
-    var result =
-        run(
-            () ->
-                valkey.execute(
-                    SPEND, subjectKeys(request, OtpConstants.KEY_STEP), stepHash(token, request)));
-    if (status(result) != 1) {
-      throw rejected(request.flow(), new GeneralException(OtpExceptionStatus.OTP_STEP_INVALID));
-    }
-  }
-
   private void check(String flow, String kind, String hashPrefix, Limited limited) {
     var result =
         run(
@@ -363,12 +315,6 @@ public class OtpService {
   private String codeHash(String code, @Nullable String device) {
     var normalized = OtpConstants.HASH_CODE + code.toUpperCase(Locale.ROOT);
     return hash(device == null ? normalized : normalized + OtpConstants.HASH_BOUND_TO + device);
-  }
-
-  private String stepHash(String token, OtpRequest request) {
-    var bound = OtpConstants.HASH_STEP + token;
-    return hash(
-        request.device() == null ? bound : bound + OtpConstants.HASH_BOUND_TO + request.device());
   }
 
   private String hash(String value) {

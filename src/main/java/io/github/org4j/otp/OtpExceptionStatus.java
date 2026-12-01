@@ -14,8 +14,6 @@ public enum OtpExceptionStatus implements StatusThrowable {
   OTP_SEND_LIMIT,
   /** A code was sent less than {@code resend-after} ago; carries Retry-After. */
   OTP_RESEND_TOO_EARLY,
-  /** The step token is missing, spent, expired, or for another flow, subject or device. */
-  OTP_STEP_INVALID,
   /** Valkey can't be reached, so nothing is issued or accepted. */
   OTP_UNAVAILABLE;
 

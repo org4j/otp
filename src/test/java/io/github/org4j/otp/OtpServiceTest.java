@@ -125,21 +125,6 @@ class OtpServiceTest {
     }
 
     @Test
-    void aStepTokenNeedsItsLifetime() {
-      assertThatThrownBy(() -> otp.verifyForStep(new OtpRequest("f", "s", "d", null), "123456"))
-          .isInstanceOf(IllegalStateException.class)
-          .hasMessageContaining("org4j.otp.step-ttl");
-    }
-
-    @Test
-    void aStepTokenThatIsNotThereIsRefused() {
-      scriptAnswers(0, 0);
-      assertRejected(
-          () -> otp.spendStep(new OtpRequest("f", "s", "d", null), "token"),
-          OtpExceptionStatus.OTP_STEP_INVALID);
-    }
-
-    @Test
     void aLockedSubjectWaitsForTheWindow() {
       scriptAnswers(-2, 30_000);
       assertRefused(

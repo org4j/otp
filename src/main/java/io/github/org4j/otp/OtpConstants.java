@@ -11,7 +11,6 @@ public final class OtpConstants {
   static final String KEY_ATTEMPTS = "attempts";
   static final String KEY_SENDS = "sends";
   static final String KEY_LAST = "last";
-  static final String KEY_STEP = "step";
   static final String KEY_DEVICE = "device";
   static final String KEY_ADDRESS = "address";
 
@@ -20,18 +19,14 @@ public final class OtpConstants {
   static final String HASH_SUBJECT = "subject:";
   static final String HASH_DEVICE = "device:";
   static final String HASH_ADDRESS = "address:";
-  static final String HASH_STEP = "step:";
   static final String HASH_BOUND_TO = ":device:";
 
   static final String DIGITS = "0123456789";
-  static final int STEP_TOKEN_BYTES = 32;
 
   static final String ISSUE_SCRIPT = "otp/issue.lua";
   static final String VERIFY_SCRIPT = "otp/verify.lua";
   static final String CHECK_SCRIPT = "otp/check.lua";
   static final String RECORD_SCRIPT = "otp/record.lua";
-  static final String STEP_SCRIPT = "otp/step.lua";
-  static final String SPEND_SCRIPT = "otp/spend.lua";
 
   static final String METER_ISSUED = "org4j.otp.issued";
   static final String METER_VERIFIED = "org4j.otp.verified";
@@ -42,7 +37,6 @@ public final class OtpConstants {
   static final String LOG_UNAVAILABLE = "One-time codes unavailable: {}";
   static final String SECRET_MISSING =
       "Set org4j.otp.secret: codes are stored as HMACs keyed with it.";
-  static final String STEP_TTL_MISSING = "Set org4j.otp.step-ttl to hand out step tokens.";
 
   private OtpConstants() {}
 }

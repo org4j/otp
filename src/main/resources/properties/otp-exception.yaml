@@ -45,10 +45,3 @@ org4j:
         message-en: "Codes can't be sent or checked right now. Please try again later."
         message-ru: "Сейчас нельзя отправить или проверить код. Попробуйте позже."
         message-uz: "Hozir kodni yuborib yoki tekshirib boʻlmaydi. Keyinroq urinib koʻring."
-      OTP_STEP_INVALID:
-        http-code: 400
-        title: otp-step-invalid
-        is-loggable: false
-        message-en: "This step has expired or was already done. Start again."
-        message-ru: "Срок этого шага истёк, или он уже выполнен. Начните заново."
-        message-uz: "Bu qadam muddati tugagan yoki u allaqachon bajarilgan. Qaytadan boshlang."
