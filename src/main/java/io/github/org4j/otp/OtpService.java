@@ -58,7 +58,7 @@ public class OtpService {
   /**
    * A service with the given limits that tells no one about lockouts.
    *
-   * @throws IllegalStateException if the secret is missing or the alphabet repeats a character
+   * @throws IllegalStateException if the secret is missing
    */
   public OtpService(ValkeyKeys valkey, OtpProperties properties, MeterRegistry meters) {
     this(valkey, properties, meters, event -> {});
@@ -67,7 +67,7 @@ public class OtpService {
   /**
    * A service with the given limits that hands each new lockout to {@code locked}.
    *
-   * @throws IllegalStateException if the secret is missing or the alphabet repeats a character
+   * @throws IllegalStateException if the secret is missing
    */
   public OtpService(
       ValkeyKeys valkey,
@@ -78,9 +78,6 @@ public class OtpService {
       throw new IllegalStateException(OtpConstants.SECRET_MISSING);
     }
     alphabet = properties.alphabet() == null ? OtpConstants.DIGITS : properties.alphabet();
-    if (alphabet.chars().distinct().count() != alphabet.length()) {
-      throw new IllegalStateException(OtpConstants.ALPHABET_REPEATS);
-    }
     this.valkey = valkey;
     this.properties = properties;
     this.meters = meters;

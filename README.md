@@ -77,7 +77,7 @@ startup, naming the property.
 | `org4j.otp.send-window` | the window sends and wrong codes count in; at least `1ms` |
 | `org4j.otp.resend-after` | wait between two codes; `0s` for none |
 | `org4j.otp.key-prefix` | first part of every Valkey key |
-| `org4j.otp.alphabet` | characters of a code, digits and capital letters, each once; digits if unset |
+| `org4j.otp.alphabet` | characters of a code, digits and capital letters; digits if unset |
 | `org4j.otp.lockout` | how long `max-attempts` wrong codes lock; until the send window ends if unset |
 | `org4j.otp.send-waits[n]` | wait after the nth code in a window, when longer than `resend-after` |
 | `org4j.otp.devices.max-sends`, `.resend-after`, `.send-waits[n]` | the same limits per device, across subjects |
@@ -98,8 +98,6 @@ concurrent requests can pass the same last slot.
 | `OTP_RESEND_TOO_EARLY` | 429 | a code was just sent; `Retry-After` |
 | `OTP_STEP_INVALID` | 400 | the step token is missing, spent, expired, or for another flow, subject or device |
 | `OTP_UNAVAILABLE` | 503 | Valkey can't be reached |
-
-An app maps these to its own codes by overriding `org4j.error.codes.<CODE>.*`.
 
 ## Customer identity (SRS-IDENTITY)
 

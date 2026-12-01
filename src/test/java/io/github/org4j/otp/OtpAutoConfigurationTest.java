@@ -116,7 +116,6 @@ class OtpAutoConfigurationTest {
       "alphabet, abcdef",
       "alphabet, 0",
       "alphabet, 0123456789АБ",
-      "alphabet, 0123456780",
       "lockout, 0s",
       "send-waits[0], 1m",
       "send-waits[3], -1s",

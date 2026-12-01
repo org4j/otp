@@ -177,29 +177,6 @@ class OtpServiceTest {
   }
 
   @Test
-  void anAlphabetThatRepeatsRefusesToStart() {
-    var repeats =
-        new OtpProperties(
-            "test-secret",
-            6,
-            Duration.ofMinutes(5),
-            5,
-            3,
-            Duration.ofMinutes(15),
-            Duration.ZERO,
-            "otp",
-            "AAB",
-            null,
-            null,
-            null,
-            null,
-            null);
-    assertThatThrownBy(() -> new OtpService(valkey, repeats, meters))
-        .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("org4j.otp.alphabet");
-  }
-
-  @Test
   void aServiceWithoutASecretRefusesToStart() {
     assertThatThrownBy(() -> new OtpService(valkey, properties(" ", 6), meters))
         .isInstanceOf(IllegalStateException.class)

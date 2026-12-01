@@ -42,8 +42,6 @@ public final class OtpConstants {
   static final String LOG_UNAVAILABLE = "One-time codes unavailable: {}";
   static final String SECRET_MISSING =
       "Set org4j.otp.secret: codes are stored as HMACs keyed with it.";
-  static final String ALPHABET_REPEATS =
-      "org4j.otp.alphabet repeats a character, so codes would not be uniform.";
   static final String STEP_TTL_MISSING = "Set org4j.otp.step-ttl to hand out step tokens.";
 
   private OtpConstants() {}

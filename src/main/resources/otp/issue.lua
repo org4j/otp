@@ -20,13 +20,13 @@ if sends > tonumber(ARGV[1]) then
   return {-1, redis.call('PTTL', KEYS[1])}
 end
 redis.call('SET', KEYS[2], ARGV[3], 'PX', ARGV[4])
-local next = tonumber(ARGV[6])
+local cooldown = tonumber(ARGV[6])
 for i = 7, #ARGV, 2 do
   if sends >= tonumber(ARGV[i]) then
-    next = math.max(next, tonumber(ARGV[i + 1]))
+    cooldown = math.max(cooldown, tonumber(ARGV[i + 1]))
   end
 end
-if next > 0 then
-  redis.call('SET', KEYS[4], '1', 'PX', next)
+if cooldown > 0 then
+  redis.call('SET', KEYS[4], '1', 'PX', cooldown)
 end
 return {sends, 0}

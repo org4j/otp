@@ -29,8 +29,7 @@ import org.springframework.validation.annotation.Validated;
  * @param sendWindow the window {@code max-sends} counts in, from the first code
  * @param resendAfter how long after a code the next one may be sent; 0 for no wait
  * @param keyPrefix the first part of every Valkey key the library writes
- * @param alphabet the characters a code is made of: digits and capital letters, each once; digits
- *     when unset
+ * @param alphabet the characters a code is made of: digits and capital letters; digits when unset
  * @param lockout how long {@code max-attempts} wrong codes lock the subject; until the send window
  *     ends when unset
  * @param sendWaits after the nth code in a window, the wait before the next, when longer than
