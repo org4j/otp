@@ -15,6 +15,17 @@ otp.verify("registration", email, typedCode); // returns normally if right; neve
 The subject is compared exactly. Normalize it before both calls (lower-case an email, say), or each
 spelling gets limits of its own.
 
+With a device and network address, a code works only from that device, and requests are also
+limited per device and per address:
+
+```java
+var request = new OtpRequest("sign-up", phone, deviceId, clientIp);
+var issued = otp.issue(request); // issued.code() to send, issued.expiresAt() to show
+otp.verify(request, typedCode);
+```
+
+Listen for `OtpLocked` (an application event) to tell the customer about a lockout.
+
 ## How a code behaves
 
 | When | Then |
@@ -23,9 +34,13 @@ spelling gets limits of its own.
 | the right code is checked | it is accepted once and the wrong guesses are cleared |
 | two requests check the same code at once | one is accepted, the other gets `OTP_EXPIRED` |
 | a code is checked in another flow | `OTP_EXPIRED`: each flow has its own codes and limits |
-| `max-attempts` wrong codes in a send window | the subject is locked until the window ends, across codes: no new code, not even the right one |
+| a code is checked from another device | `OTP_INVALID`, and it counts as a wrong code |
+| a code is typed in lower case | accepted |
+| the stored entry can't be read | `OTP_EXPIRED`, as if missing |
+| `max-attempts` wrong codes in a row, across codes | locked for `lockout` (else until the send window ends): no new code, not even the right one. That last wrong code already gets `OTP_ATTEMPTS_EXCEEDED`, and `OtpLocked` is published |
 | `max-sends` codes in a send window | no more codes until the window ends |
-| a code was sent less than `resend-after` ago | no new code yet |
+| a code was sent less than `resend-after` ago, or less than `send-waits[n]` after the nth | no new code yet |
+| a device or address reaches its own `max-sends` or wait | no new code for any subject from it |
 | Valkey can't be reached | nothing is issued or accepted, `OTP_UNAVAILABLE` |
 
 ## What Valkey keeps
@@ -35,27 +50,38 @@ spelling gets limits of its own.
 | `<key-prefix>:<flow>:{<subject hash>}:code` | hash of the current code, for `ttl` |
 | `…:attempts` | wrong codes in this send window |
 | `…:sends` | codes sent in this send window |
-| `…:last` | set for `resend-after` after a code |
+| `…:last` | set for the wait after a code |
+| `<key-prefix>:<flow>:device:{<device hash>}:sends`, `…:last` | the same for a device; `address` for a network address |
 
-Both hashes are HMAC-SHA256 keyed with `org4j.otp.secret`, with `code:` and `subject:` before
-hashing, so neither the code nor the subject can be read back. A subject's keys share one hash tag,
-so the scripts run on a Valkey Cluster too.
+Every hash is HMAC-SHA256 keyed with `org4j.otp.secret`, with `code:`, `subject:`, `device:` or
+`address:` before hashing, so nothing stored can be read back; a code's hash includes its device.
+Hashes are compared in constant time. A subject's keys share one hash tag, so the scripts run on a
+Valkey Cluster too.
 
 ## Properties
 
-None has a default: each is the service's policy, so the service sets every one. A missing or
-unworkable value stops startup, naming the property.
+The first eight have no default: each is the service's policy, so the service sets every one. The
+rest are optional and, unset, keep 1.0.0's behaviour. A missing or unworkable value stops startup,
+naming the property.
 
 | Property | What |
 |---|---|
 | `org4j.otp.secret` | key of the stored hashes, from Vault |
-| `org4j.otp.length` | digits in a code, 4 to 10 |
+| `org4j.otp.length` | characters in a code, 4 to 10 |
 | `org4j.otp.ttl` | how long a code stays valid; at least `1ms` |
 | `org4j.otp.max-attempts` | wrong codes allowed per send window |
 | `org4j.otp.max-sends` | codes sent to one subject per send window |
 | `org4j.otp.send-window` | the window sends and wrong codes count in; at least `1ms` |
 | `org4j.otp.resend-after` | wait between two codes; `0s` for none |
 | `org4j.otp.key-prefix` | first part of every Valkey key |
+| `org4j.otp.alphabet` | characters of a code, digits and capital letters; digits if unset |
+| `org4j.otp.lockout` | how long `max-attempts` wrong codes lock; until the send window ends if unset |
+| `org4j.otp.send-waits[n]` | wait after the nth code in a window, when longer than `resend-after` |
+| `org4j.otp.devices.max-sends`, `.resend-after`, `.send-waits[n]` | the same limits per device, across subjects |
+| `org4j.otp.addresses.max-sends`, `.resend-after`, `.send-waits[n]` | the same limits per network address |
+
+Device and address limits are checked before the code and counted after it is issued, so a few
+concurrent requests can pass the same last slot.
 
 ## Errors
 
@@ -67,6 +93,35 @@ unworkable value stops startup, naming the property.
 | `OTP_SEND_LIMIT` | 429 | too many codes sent in this window; `Retry-After` |
 | `OTP_RESEND_TOO_EARLY` | 429 | a code was just sent; `Retry-After` |
 | `OTP_UNAVAILABLE` | 503 | Valkey can't be reached |
+
+## Customer identity (SRS-IDENTITY)
+
+The code rules of [org4j/identity's SRS](https://github.com/org4j/identity/blob/1.x/docs/srs.md):
+
+```yaml
+org4j.otp:
+  alphabet: 23456789ABCDEFGHJKLMNPQRSTUVWXYZ # BRL-02: no I or O, no Cyrillic
+  length: 6
+  ttl: 59s
+  max-attempts: 3        # BRL-03
+  lockout: 15m
+  send-window: 24h       # BRL-04: the count resets 24 hours after the first code
+  max-sends: 100         # no hard cap in BRL-04; the waits below bound it
+  resend-after: 59s      # no new code while one is valid
+  send-waits: {3: 5m, 5: 15m, 7: 60m}
+  devices: {max-sends: 10, resend-after: 59s}  # the SRS sets no numbers for these two
+  addresses: {max-sends: 50, resend-after: 0s}
+```
+
+| Row | Met by |
+|---|---|
+| FR-01 | `SecureRandom` over `alphabet`; only the keyed hash bound to flow, phone and device is kept; `IssuedCode.expiresAt` |
+| FR-02 | single use in one script, constant-time compare, any letter case, flow, phone and device; an unreadable entry is missing |
+| FR-03 | wrong codes per flow and phone across codes, `lockout`, cleared by a right code; `OtpLocked` for the SMS |
+| FR-04 | `resend-after` and `send-waits` per phone, `devices` and `addresses` apart |
+| ERR-01 – ERR-03 | `OTP_INVALID` / `OTP_EXPIRED`, `OTP_ATTEMPTS_EXCEEDED`, `OTP_RESEND_TOO_EARLY` / `OTP_SEND_LIMIT`, each with Retry-After where there is a wait |
+
+FR-05 to FR-07 are the identity service's. Integration tests `fr01…` to `fr04…` check each row.
 
 ## Metrics
 
@@ -89,4 +144,4 @@ In the app's meter registry, or the global one without it.
 | Command | Covers |
 |---|---|
 | `./gradlew test` | codes and keys, how every script answer becomes an error with `Retry-After`, Valkey down, the property checks |
-| `./gradlew integrationTest` | a real Valkey: single use under 20 concurrent checks, flows apart, nothing readable stored, lockout across codes, send limit, cooldown, Valkey down, counters |
+| `./gradlew integrationTest` | a real Valkey: single use under 20 concurrent checks, flows apart, nothing readable stored, lockout across codes, send limit, cooldown, Valkey down, counters, and FR-01 – FR-04 of the identity SRS |

@@ -11,13 +11,20 @@ public final class OtpConstants {
   static final String KEY_ATTEMPTS = "attempts";
   static final String KEY_SENDS = "sends";
   static final String KEY_LAST = "last";
+  static final String KEY_DEVICE = "device";
+  static final String KEY_ADDRESS = "address";
 
   static final String HASH_ALGORITHM = "HmacSHA256";
   static final String HASH_CODE = "code:";
   static final String HASH_SUBJECT = "subject:";
+  static final String HASH_BOUND_TO = ":device:";
+
+  static final String DIGITS = "0123456789";
 
   static final String ISSUE_SCRIPT = "otp/issue.lua";
   static final String VERIFY_SCRIPT = "otp/verify.lua";
+  static final String CHECK_SCRIPT = "otp/check.lua";
+  static final String RECORD_SCRIPT = "otp/record.lua";
 
   static final String METER_ISSUED = "org4j.otp.issued";
   static final String METER_VERIFIED = "org4j.otp.verified";
@@ -26,6 +33,9 @@ public final class OtpConstants {
   static final String TAG_REASON = "reason";
 
   static final String LOG_UNAVAILABLE = "One-time codes unavailable: {}";
+  static final String LOG_NOT_COUNTED =
+      "A code was sent but not counted for its device or address: {}";
+  static final String LOG_LOCKED_UNHANDLED = "A lockout listener failed: {}";
   static final String SECRET_MISSING =
       "Set org4j.otp.secret: codes are stored as HMACs keyed with it.";
 

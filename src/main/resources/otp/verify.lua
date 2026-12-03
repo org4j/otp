@@ -1,22 +1,35 @@
 -- Check a code atomically, so a code can never be used twice, even by two requests at the same moment.
--- KEYS: code, attempts. ARGV: max attempts, send window (ms), hash of the code to check.
--- Returns {1, 0} = right, {0, 0} = expired or never sent, {-1, 0} = wrong,
--- {-2, ms until it lifts} = too many attempts. Attempts count for the whole send window, across codes.
+-- KEYS: code, attempts. ARGV: max attempts, send window (ms), hash of the code to check, lockout (ms,
+-- 0 = until the send window ends).
+-- Returns {1, 0} = right, {0, 0} = expired, never sent or unreadable, {-1, 0} = wrong,
+-- {-2, ms until it lifts} = already locked, {-3, ms until it lifts} = wrong, and now locked.
+-- Attempts count across codes, until a right code clears them.
+local max = tonumber(ARGV[1])
 local attempts = tonumber(redis.call('GET', KEYS[2]) or '0')
-if attempts >= tonumber(ARGV[1]) then
+if attempts >= max then
   return {-2, redis.call('PTTL', KEYS[2])}
 end
-local stored = redis.call('GET', KEYS[1])
-if not stored then
+local stored = redis.pcall('GET', KEYS[1])
+local given = ARGV[3]
+if type(stored) ~= 'string' or #stored ~= #given or not stored:match('^%x+$') then
   return {0, 0}
 end
+local diff = 0
+for i = 1, #given do
+  diff = bit.bor(diff, bit.bxor(stored:byte(i), given:byte(i)))
+end
+if diff == 0 then
+  redis.call('DEL', KEYS[1], KEYS[2])
+  return {1, 0}
+end
 attempts = redis.call('INCR', KEYS[2])
-if attempts == 1 then
+local lockout = tonumber(ARGV[4])
+if lockout > 0 then
+  redis.call('PEXPIRE', KEYS[2], lockout)
+elseif attempts == 1 then
   redis.call('PEXPIRE', KEYS[2], ARGV[2])
 end
--- Both values are keyed hashes the caller can't compute, so a plain comparison leaks nothing useful.
-if stored ~= ARGV[3] then
-  return {-1, 0}
+if attempts >= max then
+  return {-3, redis.call('PTTL', KEYS[2])}
 end
-redis.call('DEL', KEYS[1], KEYS[2])
-return {1, 0}
+return {-1, 0}
