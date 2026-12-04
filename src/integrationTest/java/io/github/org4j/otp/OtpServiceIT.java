@@ -60,8 +60,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @Testcontainers
 class OtpServiceIT {
 
-  private static final String FLOW = "registration";
-  private static final String EMAIL = "aziza@example.uz";
+  private static final String FLOW = "flow-a";
+  private static final String SUBJECT = "subject-1";
   private static final String ACCEPTED = "accepted";
 
   @Container
@@ -93,51 +93,93 @@ class OtpServiceIT {
 
     @Test
     void aCodeWorksOnce() {
-      var code = otp.issue(FLOW, EMAIL);
-      otp.verify(FLOW, EMAIL, code);
-      assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, code))
+      var code = otp.issue(FLOW, SUBJECT);
+      otp.verify(FLOW, SUBJECT, code);
+      assertThatThrownBy(() -> otp.verify(FLOW, SUBJECT, code))
           .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_EXPIRED));
     }
 
     @Test
     void aCodeWorksOnceEvenUnderConcurrentRequests() throws Exception {
-      var code = otp.issue(FLOW, EMAIL);
-      assertThat(twentyAtOnce(() -> otp.verify(FLOW, EMAIL, code)))
+      var code = otp.issue(FLOW, SUBJECT);
+      assertThat(twentyAtOnce(() -> otp.verify(FLOW, SUBJECT, code)))
           .containsOnly(entry(ACCEPTED, 1L), entry(OtpExceptionStatus.OTP_EXPIRED, 19L));
     }
 
     @Test
     void aNewCodeReplacesTheLastOne() {
-      var first = otp.issue(FLOW, EMAIL);
-      var second = otp.issue(FLOW, EMAIL);
+      var first = otp.issue(FLOW, SUBJECT);
+      var second = otp.issue(FLOW, SUBJECT);
       if (!first.equals(second)) {
-        assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, first))
+        assertThatThrownBy(() -> otp.verify(FLOW, SUBJECT, first))
             .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_INVALID));
       }
-      otp.verify(FLOW, EMAIL, second);
+      otp.verify(FLOW, SUBJECT, second);
+    }
+
+    @Test
+    void aChosenCodeWorksAsARandomOneDoes() {
+      var request = new OtpRequest(FLOW, SUBJECT, null, null);
+      var issued = otp.issue(request, "", "TEST42");
+
+      assertThat(issued.code()).isEqualTo("TEST42");
+      assertThatThrownBy(() -> otp.verify(FLOW, SUBJECT, "OTHER1"))
+          .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_INVALID));
+      otp.verify(FLOW, SUBJECT, "test42");
     }
 
     @Test
     void aCodeBelongsToItsFlow() {
-      var code = otp.issue(FLOW, EMAIL);
-      assertThatThrownBy(() -> otp.verify("password-reset", EMAIL, code))
+      var code = otp.issue(FLOW, SUBJECT);
+      assertThatThrownBy(() -> otp.verify("flow-b", SUBJECT, code))
           .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_EXPIRED));
-      otp.verify(FLOW, EMAIL, code);
+      otp.verify(FLOW, SUBJECT, code);
     }
 
     @Test
-    void neitherTheCodeNorTheEmailIsStored() {
-      var code = otp.issue(FLOW, EMAIL);
+    void neitherTheCodeNorTheSubjectIsStored() {
+      var code = otp.issue(FLOW, SUBJECT);
       var keys = redis.keys("otp:*");
-      assertThat(keys).isNotEmpty().noneMatch(key -> key.contains(EMAIL));
+      assertThat(keys).isNotEmpty().noneMatch(key -> key.contains(SUBJECT));
       assertThat(keys.stream().map(key -> redis.opsForValue().get(key))).noneMatch(code::equals);
+    }
+  }
+
+  @Nested
+  class Withdrawing {
+
+    private static final OtpRequest REQUEST = new OtpRequest(FLOW, SUBJECT, "device-a", null);
+
+    @Test
+    void aWithdrawnCodeOpensNothing() {
+      var code = otp.issue(REQUEST, "request-1").code();
+      otp.withdraw(REQUEST);
+      assertThatThrownBy(() -> otp.verifyForStep(REQUEST, code))
+          .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_EXPIRED));
+      assertThat(redis.keys("otp:*"))
+          .noneMatch(key -> key.endsWith(":code") || key.endsWith(":note"));
+    }
+
+    @Test
+    void aWithdrawnCodeStillCountsTowardTheLimits() {
+      otp.issue(REQUEST);
+      otp.withdraw(REQUEST);
+      otp.issue(REQUEST);
+      assertThatThrownBy(() -> otp.issue(REQUEST))
+          .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_SEND_LIMIT));
+    }
+
+    @Test
+    void withdrawingWithNoCodeDoesNothing() {
+      otp.withdraw(REQUEST);
+      otp.verify(REQUEST, otp.issue(REQUEST).code());
     }
   }
 
   @Nested
   class Steps {
 
-    private static final OtpRequest REQUEST = new OtpRequest(FLOW, EMAIL, "key-a", null);
+    private static final OtpRequest REQUEST = new OtpRequest(FLOW, SUBJECT, "device-a", null);
 
     @Test
     void aStepGivesBackItsCodesNoteOnce() {
@@ -165,9 +207,9 @@ class OtpServiceIT {
       var step = otp.verifyForStep(REQUEST, otp.issue(REQUEST).code());
       for (var other :
           List.of(
-              new OtpRequest("password-reset", EMAIL, "key-a", null),
-              new OtpRequest(FLOW, "another@example.uz", "key-a", null),
-              new OtpRequest(FLOW, EMAIL, "key-b", null))) {
+              new OtpRequest("flow-b", SUBJECT, "device-a", null),
+              new OtpRequest(FLOW, "subject-2", "device-a", null),
+              new OtpRequest(FLOW, SUBJECT, "device-b", null))) {
         assertThatThrownBy(() -> otp.spendStep(other, step.token()))
             .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_STEP_INVALID));
       }
@@ -207,7 +249,7 @@ class OtpServiceIT {
     void neitherTheTokenNorTheSubjectIsStored() {
       var step = otp.verifyForStep(REQUEST, otp.issue(REQUEST, "request-1").code());
       var keys = redis.keys("otp:*");
-      assertThat(keys).noneMatch(key -> key.contains(EMAIL) || key.contains(step.token()));
+      assertThat(keys).noneMatch(key -> key.contains(SUBJECT) || key.contains(step.token()));
       var stepKey = keys.stream().filter(key -> key.endsWith(":step")).findFirst().orElseThrow();
       assertThat(redis.opsForHash().values(stepKey))
           .isNotEmpty()
@@ -220,77 +262,77 @@ class OtpServiceIT {
 
     @Test
     void wrongCodesLockAfterTheLimit() {
-      var code = otp.issue(FLOW, EMAIL);
+      var code = otp.issue(FLOW, SUBJECT);
       for (int i = 0; i < 2; i++) {
-        assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, wrong(code)))
+        assertThatThrownBy(() -> otp.verify(FLOW, SUBJECT, wrong(code)))
             .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_INVALID));
       }
-      assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, wrong(code)))
+      assertThatThrownBy(() -> otp.verify(FLOW, SUBJECT, wrong(code)))
           .as("the wrong code that locks says how long to wait")
           .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED))
           .satisfies(e -> assertThat(((GeneralException) e).getRetryAfter()).isPositive());
-      assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, code))
+      assertThatThrownBy(() -> otp.verify(FLOW, SUBJECT, code))
           .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED))
           .satisfies(e -> assertThat(((GeneralException) e).getRetryAfter()).isPositive());
     }
 
     @Test
     void aNewCodeAfterALockoutStaysLocked() {
-      var code = otp.issue(FLOW, EMAIL);
+      var code = otp.issue(FLOW, SUBJECT);
       for (int i = 0; i < 3; i++) {
-        assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, wrong(code)))
+        assertThatThrownBy(() -> otp.verify(FLOW, SUBJECT, wrong(code)))
             .isInstanceOf(GeneralException.class);
       }
-      assertThatThrownBy(() -> otp.issue(FLOW, EMAIL))
+      assertThatThrownBy(() -> otp.issue(FLOW, SUBJECT))
           .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED))
           .satisfies(e -> assertThat(((GeneralException) e).getRetryAfter()).isPositive());
-      assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, code))
+      assertThatThrownBy(() -> otp.verify(FLOW, SUBJECT, code))
           .as("not even the right code: guesses per window stay at max-attempts")
           .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED));
     }
 
     @Test
     void wrongCodesCountAcrossCodes() {
-      var first = otp.issue(FLOW, EMAIL);
+      var first = otp.issue(FLOW, SUBJECT);
       for (int i = 0; i < 2; i++) {
-        assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, wrong(first)))
+        assertThatThrownBy(() -> otp.verify(FLOW, SUBJECT, wrong(first)))
             .isInstanceOf(GeneralException.class);
       }
-      var second = otp.issue(FLOW, EMAIL);
-      assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, wrong(second)))
+      var second = otp.issue(FLOW, SUBJECT);
+      assertThatThrownBy(() -> otp.verify(FLOW, SUBJECT, wrong(second)))
           .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED));
-      assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, second))
+      assertThatThrownBy(() -> otp.verify(FLOW, SUBJECT, second))
           .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED));
     }
 
     @Test
     void aRightCodeClearsTheWrongOnes() {
-      var first = otp.issue(FLOW, EMAIL);
+      var first = otp.issue(FLOW, SUBJECT);
       for (int i = 0; i < 2; i++) {
-        assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, wrong(first)))
+        assertThatThrownBy(() -> otp.verify(FLOW, SUBJECT, wrong(first)))
             .isInstanceOf(GeneralException.class);
       }
-      otp.verify(FLOW, EMAIL, first);
-      var second = otp.issue(FLOW, EMAIL);
+      otp.verify(FLOW, SUBJECT, first);
+      var second = otp.issue(FLOW, SUBJECT);
       for (int i = 0; i < 2; i++) {
-        assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, wrong(second)))
+        assertThatThrownBy(() -> otp.verify(FLOW, SUBJECT, wrong(second)))
             .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_INVALID));
       }
-      otp.verify(FLOW, EMAIL, second);
+      otp.verify(FLOW, SUBJECT, second);
     }
 
     @Test
     void sendsAreCapped() {
-      otp.issue(FLOW, EMAIL);
-      otp.issue(FLOW, EMAIL);
-      assertThatThrownBy(() -> otp.issue(FLOW, EMAIL))
+      otp.issue(FLOW, SUBJECT);
+      otp.issue(FLOW, SUBJECT);
+      assertThatThrownBy(() -> otp.issue(FLOW, SUBJECT))
           .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_SEND_LIMIT))
           .satisfies(
               e ->
                   assertThat(((GeneralException) e).getRetryAfter())
                       .isPositive()
                       .isLessThanOrEqualTo(Duration.ofMinutes(15)));
-      otp.issue(FLOW, "another@example.uz");
+      otp.issue(FLOW, "subject-2");
     }
 
     @Test
@@ -298,8 +340,8 @@ class OtpServiceIT {
       withService(
           new String[] {"org4j.otp.resend-after=1m"},
           service -> {
-            service.issue(FLOW, EMAIL);
-            assertThatThrownBy(() -> service.issue(FLOW, EMAIL))
+            service.issue(FLOW, SUBJECT);
+            assertThatThrownBy(() -> service.issue(FLOW, SUBJECT))
                 .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_RESEND_TOO_EARLY))
                 .satisfies(
                     e ->
@@ -310,14 +352,11 @@ class OtpServiceIT {
     }
   }
 
-  // The identity service's rules from SRS-IDENTITY and BRD BRL-02 to BRL-04; each test names its
-  // row.
+  // The optional limits: alphabet, lockout, send waits, devices and addresses.
   @Nested
-  class IdentityRules {
+  class Options {
 
-    private static final String SIGN_UP = "sign-up";
-    private static final String PHONE = "+998901234567";
-    private static final String[] RULES = {
+    private static final String[] OPTIONS = {
       "org4j.otp.alphabet=23456789ABCDEFGHJKLMNPQRSTUVWXYZ",
       "org4j.otp.length=6",
       "org4j.otp.ttl=59s",
@@ -329,16 +368,16 @@ class OtpServiceIT {
     };
 
     private static OtpRequest from(String device) {
-      return new OtpRequest(SIGN_UP, PHONE, device, "10.0.0.1");
+      return new OtpRequest(FLOW, SUBJECT, device, "10.0.0.1");
     }
 
     @Test
-    void fr01CodesUseTheAlphabetAndReturnTheirExpiry() {
+    void codesUseTheAlphabetAndReturnTheirExpiry() {
       withService(
-          RULES,
+          OPTIONS,
           service -> {
             var before = Instant.now();
-            var issued = service.issue(from("phone-a"));
+            var issued = service.issue(from("device-a"));
             assertThat(issued.code()).matches("[2-9A-HJ-NP-Z]{6}");
             assertThat(issued.expiresAt())
                 .isBetween(before.plusSeconds(58), Instant.now().plusSeconds(60));
@@ -346,38 +385,38 @@ class OtpServiceIT {
     }
 
     @Test
-    void fr02ACodeWorksInAnyLetterCaseOnlyOnItsDevice() {
+    void aCodeWorksInAnyLetterCaseOnlyOnItsDevice() {
       withService(
-          RULES,
+          OPTIONS,
           service -> {
-            var code = service.issue(from("phone-a")).code();
-            assertThatThrownBy(() -> service.verify(from("phone-b"), code))
+            var code = service.issue(from("device-a")).code();
+            assertThatThrownBy(() -> service.verify(from("device-b"), code))
                 .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_INVALID));
-            service.verify(from("phone-a"), code.toLowerCase(Locale.ROOT));
+            service.verify(from("device-a"), code.toLowerCase(Locale.ROOT));
           });
     }
 
     @Test
-    void fr02AnEntryThatCannotBeReadIsMissing() {
+    void anEntryThatCannotBeReadIsMissing() {
       withService(
-          RULES,
+          OPTIONS,
           service -> {
-            service.issue(from("phone-a"));
-            var key = redis.keys("otp:" + SIGN_UP + ":*:code").iterator().next();
+            service.issue(from("device-a"));
+            var key = redis.keys("otp:" + FLOW + ":*:code").iterator().next();
             redis.opsForValue().set(key, "not a hash");
-            assertThatThrownBy(() -> service.verify(from("phone-a"), "ABCDEF"))
+            assertThatThrownBy(() -> service.verify(from("device-a"), "ABCDEF"))
                 .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_EXPIRED));
             redis.delete(key);
             redis.opsForList().leftPush(key, "a list");
-            assertThatThrownBy(() -> service.verify(from("phone-a"), "ABCDEF"))
+            assertThatThrownBy(() -> service.verify(from("device-a"), "ABCDEF"))
                 .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_EXPIRED));
           });
     }
 
     @Test
-    void fr03ThreeWrongCodesLockForFifteenMinutesAndTellTheApp() {
+    void wrongCodesLockForTheLockoutAndTellTheApp() {
       withContext(
-          RULES,
+          OPTIONS,
           context -> {
             var events = new ArrayList<OtpLocked>();
             var service =
@@ -386,12 +425,12 @@ class OtpServiceIT {
                     context.getBean(OtpProperties.class),
                     new SimpleMeterRegistry(),
                     events::add);
-            var code = service.issue(from("phone-a")).code();
+            var code = service.issue(from("device-a")).code();
             for (int i = 0; i < 2; i++) {
-              assertThatThrownBy(() -> service.verify(from("phone-a"), wrong(code)))
+              assertThatThrownBy(() -> service.verify(from("device-a"), wrong(code)))
                   .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_INVALID));
             }
-            assertThatThrownBy(() -> service.verify(from("phone-a"), wrong(code)))
+            assertThatThrownBy(() -> service.verify(from("device-a"), wrong(code)))
                 .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED))
                 .satisfies(
                     e ->
@@ -402,43 +441,24 @@ class OtpServiceIT {
                 .singleElement()
                 .satisfies(
                     event -> {
-                      assertThat(event.flow()).isEqualTo(SIGN_UP);
-                      assertThat(event.subject()).isEqualTo(PHONE);
+                      assertThat(event.flow()).isEqualTo(FLOW);
+                      assertThat(event.subject()).isEqualTo(SUBJECT);
                       assertThat(event.until()).isAfter(Instant.now().plus(Duration.ofMinutes(14)));
                     });
-            assertThatThrownBy(() -> service.issue(from("phone-a")))
+            assertThatThrownBy(() -> service.issue(from("device-a")))
                 .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED));
           });
     }
 
     @Test
-    void fr05ARightCodeOpensOneStepForItsFlowPhoneAndKey() {
+    void theWaitGrowsWithTheCodesSent() {
       withService(
-          concat(RULES, "org4j.otp.step-ttl=5m"),
-          service -> {
-            var code = service.issue(from("key-a"), "request-1").code();
-            var before = Instant.now();
-            var step = service.verifyForStep(from("key-a"), code);
-            assertThat(step.expiresAt())
-                .isBetween(before.plus(Duration.ofMinutes(5)), Instant.now().plusSeconds(300));
-            assertThatThrownBy(() -> service.spendStep(from("key-b"), step.token()))
-                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_STEP_INVALID));
-            assertThat(service.spendStep(from("key-a"), step.token()).note())
-                .isEqualTo("request-1");
-            assertThatThrownBy(() -> service.spendStep(from("key-a"), step.token()))
-                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_STEP_INVALID));
-          });
-    }
-
-    @Test
-    void fr04TheWaitGrowsWithTheCodesSent() {
-      withService(
-          concat(RULES, "org4j.otp.send-waits[3]=5m"),
+          concat(OPTIONS, "org4j.otp.send-waits[3]=5m"),
           service -> {
             for (int i = 0; i < 3; i++) {
-              service.issue(from("phone-a"));
+              service.issue(from("device-a"));
             }
-            assertThatThrownBy(() -> service.issue(from("phone-a")))
+            assertThatThrownBy(() -> service.issue(from("device-a")))
                 .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_RESEND_TOO_EARLY))
                 .satisfies(
                     e ->
@@ -449,26 +469,22 @@ class OtpServiceIT {
     }
 
     @Test
-    void fr04OneDeviceAndOneAddressAreLimitedAcrossPhones() {
+    void oneDeviceAndOneAddressAreLimitedAcrossSubjects() {
       withService(
           concat(
-              RULES,
+              OPTIONS,
               "org4j.otp.devices.max-sends=2",
               "org4j.otp.devices.resend-after=0s",
               "org4j.otp.addresses.max-sends=10",
               "org4j.otp.addresses.resend-after=1m"),
           service -> {
-            service.issue(new OtpRequest(SIGN_UP, "+998900000001", "phone-a", "10.0.0.1"));
+            service.issue(new OtpRequest(FLOW, "subject-1", "device-a", "10.0.0.1"));
             assertThatThrownBy(
-                    () ->
-                        service.issue(
-                            new OtpRequest(SIGN_UP, "+998900000002", "phone-b", "10.0.0.1")))
+                    () -> service.issue(new OtpRequest(FLOW, "subject-2", "device-b", "10.0.0.1")))
                 .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_RESEND_TOO_EARLY));
-            service.issue(new OtpRequest(SIGN_UP, "+998900000003", "phone-a", "10.0.0.2"));
+            service.issue(new OtpRequest(FLOW, "subject-3", "device-a", "10.0.0.2"));
             assertThatThrownBy(
-                    () ->
-                        service.issue(
-                            new OtpRequest(SIGN_UP, "+998900000004", "phone-a", "10.0.0.3")))
+                    () -> service.issue(new OtpRequest(FLOW, "subject-4", "device-a", "10.0.0.3")))
                 .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_SEND_LIMIT));
           });
     }
@@ -486,7 +502,7 @@ class OtpServiceIT {
       withService(
           new String[] {"spring.data.redis.port=" + closed, "spring.data.redis.timeout=1s"},
           service ->
-              assertThatThrownBy(() -> service.issue(FLOW, EMAIL))
+              assertThatThrownBy(() -> service.issue(FLOW, SUBJECT))
                   .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_UNAVAILABLE)));
     }
   }
@@ -496,10 +512,10 @@ class OtpServiceIT {
 
     @Test
     void theCountersMove() {
-      var code = otp.issue(FLOW, EMAIL);
-      assertThatThrownBy(() -> otp.verify(FLOW, EMAIL, wrong(code)))
+      var code = otp.issue(FLOW, SUBJECT);
+      assertThatThrownBy(() -> otp.verify(FLOW, SUBJECT, wrong(code)))
           .isInstanceOf(GeneralException.class);
-      otp.verify(FLOW, EMAIL, code);
+      otp.verify(FLOW, SUBJECT, code);
       assertThat(meters.counter("org4j.otp.issued", "flow", FLOW).count()).isPositive();
       assertThat(meters.counter("org4j.otp.verified", "flow", FLOW).count()).isPositive();
       assertThat(

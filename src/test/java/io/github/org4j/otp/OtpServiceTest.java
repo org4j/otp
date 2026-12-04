@@ -40,16 +40,16 @@ class OtpServiceTest {
     @Test
     void aCodeHasTheConfiguredLengthAndOnlyDigits() {
       scriptAnswers(1, 0);
-      assertThat(otp.issue("registration", "aziz@example.uz")).matches("\\d{6}");
+      assertThat(otp.issue("flow-a", "subject-1")).matches("\\d{6}");
       var eight = new OtpService(valkey, properties("test-secret", 8), meters);
-      assertThat(eight.issue("registration", "aziz@example.uz")).matches("\\d{8}");
-      assertThat(meters.counter("org4j.otp.issued", "flow", "registration").count()).isEqualTo(2);
+      assertThat(eight.issue("flow-a", "subject-1")).matches("\\d{8}");
+      assertThat(meters.counter("org4j.otp.issued", "flow", "flow-a").count()).isEqualTo(2);
     }
 
     @Test
     void aSubjectsKeysShareOneClusterSlotAndHideTheSubject() {
       scriptAnswers(1, 0);
-      otp.issue("registration", "aziz@example.uz");
+      otp.issue("flow-a", "subject-1");
       @SuppressWarnings("unchecked")
       ArgumentCaptor<List<String>> keys = ArgumentCaptor.forClass(List.class);
       verify(valkey)
@@ -59,8 +59,8 @@ class OtpServiceTest {
               any(Object[].class));
       assertThat(keys.getValue())
           .hasSize(5)
-          .allMatch(key -> key.matches("otp:registration:\\{[0-9a-f]{64}}:\\w+"))
-          .noneMatch(key -> key.contains("aziz"));
+          .allMatch(key -> key.matches("otp:flow-a:\\{[0-9a-f]{64}}:\\w+"))
+          .noneMatch(key -> key.contains("subject-1"));
       assertThat(keys.getValue().stream().map(key -> key.substring(0, key.indexOf('}'))).distinct())
           .hasSize(1);
     }
@@ -138,20 +138,20 @@ class OtpServiceTest {
               properties("test-secret", 6),
               meters,
               event -> {
-                throw new IllegalStateException("sms down");
+                throw new IllegalStateException("listener down");
               });
       scriptAnswers(-3, 900_000);
       assertRefused(
           () -> failing.verify("f", "s", "123456"),
           OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED,
           900_000);
-      assertThat(output).contains("A lockout listener failed: sms down");
+      assertThat(output).contains("A lockout listener failed: listener down");
     }
 
     @Test
     void aLockoutPrintsWithoutItsSubject() {
-      assertThat(new OtpLocked("f", "+998901234567", Instant.EPOCH).toString())
-          .doesNotContain("998901234567");
+      assertThat(new OtpLocked("f", "subject-1", Instant.EPOCH).toString())
+          .doesNotContain("subject-1");
     }
 
     @Test
@@ -175,9 +175,36 @@ class OtpServiceTest {
   }
 
   @Nested
+  class Withdrawing {
+
+    @Test
+    void aWithdrawnCodeLosesItsCodeAndNoteKeysOnly() {
+      scriptAnswers(1, 0);
+      otp.withdraw(new OtpRequest("flow-a", "subject-1", "device-a", null));
+      @SuppressWarnings("unchecked")
+      ArgumentCaptor<List<String>> keys = ArgumentCaptor.forClass(List.class);
+      verify(valkey)
+          .execute(
+              ArgumentMatchers.<ValkeyScript<List<Long>>>any(),
+              keys.capture(),
+              any(Object[].class));
+      assertThat(keys.getValue())
+          .hasSize(2)
+          .anyMatch(key -> key.endsWith(":code"))
+          .anyMatch(key -> key.endsWith(":note"));
+    }
+
+    @Test
+    void withoutValkeyNothingIsWithdrawn() {
+      scriptFails(new GeneralException(ValkeyExceptionStatus.VALKEY_UNAVAILABLE));
+      assertUnavailable(() -> otp.withdraw(new OtpRequest("f", "s", null, null)));
+    }
+  }
+
+  @Nested
   class Steps {
 
-    private static final OtpRequest REQUEST = new OtpRequest("f", "s", "key-a", null);
+    private static final OtpRequest REQUEST = new OtpRequest("f", "s", "device-a", null);
 
     private final OtpService steps =
         new OtpService(valkey, withSteps(Duration.ofMinutes(5)), meters);
@@ -251,7 +278,7 @@ class OtpServiceTest {
       assertUnavailable(() -> otp.issue("f", "s"));
       assertUnavailable(() -> otp.verify("f", "s", "123456"));
       var steps = new OtpService(valkey, withSteps(Duration.ofMinutes(5)), meters);
-      var request = new OtpRequest("f", "s", "key-a", null);
+      var request = new OtpRequest("f", "s", "device-a", null);
       assertUnavailable(() -> steps.verifyForStep(request, "123456"));
       assertUnavailable(() -> steps.spendStep(request, "token"));
     }

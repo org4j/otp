@@ -8,33 +8,35 @@ implementation libs.otp // needs Valkey (org4j.valkey.* and spring.data.redis.*)
 ```
 
 ```java
-var code = otp.issue("registration", email); // the caller delivers it
-otp.verify("registration", email, typedCode); // returns normally if right; never twice
+var code = otp.issue(flow, subject); // the caller delivers it
+otp.verify(flow, subject, typedCode); // returns normally if right; never twice
 ```
 
-The subject is compared exactly. Normalize it before both calls (lower-case an email, say), or each
-spelling gets limits of its own.
+The subject is compared exactly, so each spelling of it has limits of its own.
 
 With a device and network address, a code works only from that device, and requests are also
 limited per device and per address:
 
 ```java
-var request = new OtpRequest("sign-up", phone, deviceId, clientIp);
-var issued = otp.issue(request); // issued.code() to send, issued.expiresAt() to show
+var request = new OtpRequest(flow, subject, device, address);
+var issued = otp.issue(request); // issued.code() to deliver, issued.expiresAt()
 otp.verify(request, typedCode);
 ```
 
-Listen for `OtpLocked` (an application event) to tell the customer about a lockout.
+`OtpLocked`, an application event, is published when wrong codes lock a subject.
 
 A right code can open the flow's next step instead. The step token works once, for `step-ttl`,
 from the same subject and device, and gives back the note the code was issued with:
 
 ```java
-var issued = otp.issue(request, requestId); // the note: an ID, never a secret
+var issued = otp.issue(request, note); // an ID, say; never a secret
 var step = otp.verifyForStep(request, typedCode); // step.token() to the client, step.expiresAt()
 var spent = otp.spendStep(request, step.token()); // later, before the next step goes on
-spent.note(); // requestId, or null if the code had none
+spent.note(); // the note, or null if the code had none
 ```
+
+If the code can't be delivered, `otp.withdraw(request)` deletes it and its note, so it opens
+nothing; the send still counts toward the limits.
 
 `OtpService` is built from the properties once Valkey is configured; a bean of your own replaces it.
 
@@ -48,6 +50,7 @@ spent.note(); // requestId, or null if the code had none
 | a code is checked in another flow | `OTP_EXPIRED`: each flow has its own codes and limits |
 | a code is checked from another device | `OTP_INVALID`, and it counts as a wrong code |
 | a code is typed in lower case | accepted |
+| the caller chooses the code (`issue(request, note, code)`), e.g. a test subject's known code | it behaves as a random code: the same limits, expiry and device |
 | the stored entry can't be read | `OTP_EXPIRED`, as if missing |
 | `max-attempts` wrong codes in a row, across codes | locked for `lockout` (else until the send window ends): no new code, not even the right one. That last wrong code already gets `OTP_ATTEMPTS_EXCEEDED`, and `OtpLocked` is published |
 | `max-sends` codes in a send window | no more codes until the window ends |
@@ -76,7 +79,7 @@ spent.note(); // requestId, or null if the code had none
 | `…:attempts` | wrong codes in this send window |
 | `…:sends` | codes sent in this send window |
 | `…:last` | set for the wait after a code |
-| `…:note` | the code's note as given, for `ttl` |
+| `…:note` | the code's note as given, for `ttl`; `withdraw` deletes it with the code |
 | `…:step` | hash of the step token, and the note, for `step-ttl` |
 | `<key-prefix>:<flow>:device:{<device hash>}:sends`, `…:last` | the same for a device; `address` for a network address |
 
@@ -122,38 +125,6 @@ concurrent requests can pass the same last slot.
 | `OTP_RESEND_TOO_EARLY` | 429 | a code was just sent; `Retry-After` |
 | `OTP_UNAVAILABLE` | 503 | Valkey can't be reached |
 | `OTP_STEP_INVALID` | 400 | the step token is missing, spent, expired, or another flow's, subject's or device's |
-
-## Customer identity (SRS-IDENTITY)
-
-The code rules of [org4j/identity's SRS](https://github.com/org4j/identity/blob/1.x/docs/srs.md):
-
-```yaml
-org4j.otp:
-  alphabet: 23456789ABCDEFGHJKLMNPQRSTUVWXYZ # BRL-02: no I or O, no Cyrillic
-  length: 6
-  ttl: 59s
-  max-attempts: 3        # BRL-03
-  lockout: 15m
-  send-window: 24h       # BRL-04: the count resets 24 hours after the first code
-  max-sends: 100         # no hard cap in BRL-04; the waits below bound it
-  resend-after: 59s      # no new code while one is valid
-  send-waits: {3: 5m, 5: 15m, 7: 60m}
-  devices: {max-sends: 10, resend-after: 59s}  # the SRS sets no numbers for these two
-  addresses: {max-sends: 50, resend-after: 0s}
-  step-ttl: 5m           # SET-03, 1 to 10 minutes
-```
-
-| Row | Met by |
-|---|---|
-| FR-01 | `SecureRandom` over `alphabet`; only the keyed hash bound to flow, phone and device is kept; `IssuedCode.expiresAt` |
-| FR-02 | single use in one script, constant-time compare, any letter case, flow, phone and device; an unreadable entry is missing |
-| FR-03 | wrong codes per flow and phone across codes, `lockout`, cleared by a right code; `OtpLocked` for the SMS |
-| FR-04 | `resend-after` and `send-waits` per phone, `devices` and `addresses` apart |
-| FR-05 | `verifyForStep`: one step token per flow and phone, bound to the device (the DPoP key), single use, `step-ttl` |
-| ERR-01 – ERR-03 | `OTP_INVALID` / `OTP_EXPIRED`, `OTP_ATTEMPTS_EXCEEDED`, `OTP_RESEND_TOO_EARLY` / `OTP_SEND_LIMIT`, each with Retry-After where there is a wait |
-
-The identity service keeps the rest: FR-05's next step and whether the number has an account, and
-FR-06 and FR-07. Integration tests `fr01…` to `fr05…` check each row.
 
 ## Metrics
 

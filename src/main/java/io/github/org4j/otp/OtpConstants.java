@@ -34,6 +34,7 @@ public final class OtpConstants {
   static final String RECORD_SCRIPT = "otp/record.lua";
   static final String STEP_SCRIPT = "otp/step.lua";
   static final String SPEND_SCRIPT = "otp/spend.lua";
+  static final String WITHDRAW_SCRIPT = "otp/withdraw.lua";
 
   static final String METER_ISSUED = "org4j.otp.issued";
   static final String METER_VERIFIED = "org4j.otp.verified";

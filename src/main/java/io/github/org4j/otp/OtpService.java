@@ -31,9 +31,9 @@ import org.slf4j.LoggerFactory;
  * code works once even under concurrent requests. Valkey keeps keyed hashes of the code, the
  * subject, the device, the address and the step token; only a code's note is kept as given.
  *
- * <p>A flow ({@code "sign-up"}, {@code "recovery"}) has its own codes and limits, and names the
- * metrics. The subject is compared exactly: normalize it (lower-case an email, say) before every
- * call, or each spelling gets limits of its own. A code is compared in any letter case.
+ * <p>A flow has its own codes, limits and step tokens, and names the metrics. The subject is
+ * compared exactly, so each spelling of it has limits of its own. A code is compared in any letter
+ * case.
  */
 public class OtpService {
 
@@ -47,6 +47,7 @@ public class OtpService {
   private static final ValkeyScript<List<Object>> RECORD = script(OtpConstants.RECORD_SCRIPT);
   private static final ValkeyScript<List<Object>> STEP = script(OtpConstants.STEP_SCRIPT);
   private static final ValkeyScript<List<Object>> SPEND = script(OtpConstants.SPEND_SCRIPT);
+  private static final ValkeyScript<List<Object>> WITHDRAW = script(OtpConstants.WITHDRAW_SCRIPT);
 
   private final ValkeyKeys valkey;
   private final OtpProperties properties;
@@ -118,9 +119,18 @@ public class OtpService {
    * @throws GeneralException as {@link #issue(OtpRequest)}
    */
   public IssuedCode issue(OtpRequest request, String note) {
+    return issue(request, note, randomCode());
+  }
+
+  /**
+   * As {@link #issue(OtpRequest, String)}, with a code the caller chose instead of a random one,
+   * such as the known code of a test subject. Its limits, expiry and device are a random code's.
+   *
+   * @throws GeneralException as {@link #issue(OtpRequest)}
+   */
+  public IssuedCode issue(OtpRequest request, String note, String code) {
     var limits = limits(request);
     limits.forEach(this::check);
-    var code = randomCode();
     var args = new ArrayList<Object>();
     args.add(String.valueOf(properties.maxSends()));
     args.add(String.valueOf(properties.sendWindow().toMillis()));
@@ -155,6 +165,19 @@ public class OtpService {
     // The code is out: a failure to count it must not withhold it.
     limits.forEach(this::record);
     return new IssuedCode(code, Instant.now().plus(properties.ttl()));
+  }
+
+  /**
+   * Withdraws the subject's current code and its note, for a code the caller could not deliver: it
+   * opens nothing. The send still counts toward the limits and waits.
+   *
+   * @throws GeneralException {@link OtpExceptionStatus#OTP_UNAVAILABLE} without Valkey
+   */
+  public void withdraw(OtpRequest request) {
+    run(
+        () ->
+            valkey.execute(
+                WITHDRAW, subjectKeys(request, OtpConstants.KEY_CODE, OtpConstants.KEY_NOTE)));
   }
 
   /**
