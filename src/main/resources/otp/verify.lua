@@ -1,7 +1,7 @@
 -- Check a code atomically, so a code can never be used twice, even by two requests at the same moment.
--- KEYS: code, attempts. ARGV: max attempts, send window (ms), hash of the code to check, lockout (ms,
--- 0 = until the send window ends).
--- Returns {1, 0} = right, {0, 0} = expired, never sent or unreadable, {-1, 0} = wrong,
+-- KEYS: code, attempts, note. ARGV: max attempts, send window (ms), hash of the code to check,
+-- lockout (ms, 0 = until the send window ends).
+-- Returns {1, 0, note} or {1, 0} = right, {0, 0} = expired, never sent or unreadable, {-1, 0} = wrong,
 -- {-2, ms until it lifts} = already locked, {-3, ms until it lifts} = wrong, and now locked.
 -- Attempts count across codes, until a right code clears them.
 local max = tonumber(ARGV[1])
@@ -19,7 +19,11 @@ for i = 1, #given do
   diff = bit.bor(diff, bit.bxor(stored:byte(i), given:byte(i)))
 end
 if diff == 0 then
-  redis.call('DEL', KEYS[1], KEYS[2])
+  local note = redis.pcall('GET', KEYS[3])
+  redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])
+  if type(note) == 'string' then
+    return {1, 0, note}
+  end
   return {1, 0}
 end
 attempts = redis.call('INCR', KEYS[2])

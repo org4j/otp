@@ -26,6 +26,18 @@ otp.verify(request, typedCode);
 
 Listen for `OtpLocked` (an application event) to tell the customer about a lockout.
 
+A right code can open the flow's next step instead. The step token works once, for `step-ttl`,
+from the same subject and device, and gives back the note the code was issued with:
+
+```java
+var issued = otp.issue(request, requestId); // the note: an ID, never a secret
+var step = otp.verifyForStep(request, typedCode); // step.token() to the client, step.expiresAt()
+var spent = otp.spendStep(request, step.token()); // later, before the next step goes on
+spent.note(); // requestId, or null if the code had none
+```
+
+`OtpService` is built from the properties once Valkey is configured; a bean of your own replaces it.
+
 ## How a code behaves
 
 | When | Then |
@@ -43,6 +55,19 @@ Listen for `OtpLocked` (an application event) to tell the customer about a locko
 | a device or address reaches its own `max-sends` or wait | no new code for any subject from it |
 | Valkey can't be reached | nothing is issued or accepted, `OTP_UNAVAILABLE` |
 
+## How a step token behaves
+
+| When | Then |
+|---|---|
+| a code is issued with a note | the note lives as long as the code; a new code without one drops it |
+| the code is accepted by `verify` | its note is dropped |
+| the code is accepted by `verifyForStep` | a step token for `step-ttl` replaces the subject's last one in that flow, and takes the note |
+| the step token is spent | the step may go on, once; the note comes back |
+| it is spent again, after `step-ttl`, or in another flow, for another subject or from another device | `OTP_STEP_INVALID` |
+| two requests spend it at once | one goes on, the other gets `OTP_STEP_INVALID` |
+| `step-ttl` is not set | `verifyForStep` throws `IllegalStateException` before checking the code |
+| Valkey fails after the code was accepted | `OTP_UNAVAILABLE`, and the code is spent: ask for a new one |
+
 ## What Valkey keeps
 
 | Key | Value |
@@ -51,12 +76,14 @@ Listen for `OtpLocked` (an application event) to tell the customer about a locko
 | `…:attempts` | wrong codes in this send window |
 | `…:sends` | codes sent in this send window |
 | `…:last` | set for the wait after a code |
+| `…:note` | the code's note as given, for `ttl` |
+| `…:step` | hash of the step token, and the note, for `step-ttl` |
 | `<key-prefix>:<flow>:device:{<device hash>}:sends`, `…:last` | the same for a device; `address` for a network address |
 
-Every hash is HMAC-SHA256 keyed with `org4j.otp.secret`, with `code:`, `subject:`, `device:` or
-`address:` before hashing, so nothing stored can be read back; a code's hash includes its device.
-Hashes are compared in constant time. A subject's keys share one hash tag, so the scripts run on a
-Valkey Cluster too.
+Every hash is HMAC-SHA256 keyed with `org4j.otp.secret`, with `code:`, `subject:`, `device:`,
+`address:` or `step:` before hashing, so nothing stored can be read back but the note. The hash of a
+code or a step token includes its device. Hashes are compared in constant time. A subject's keys
+share one hash tag, so the scripts run on a Valkey Cluster too.
 
 ## Properties
 
@@ -79,6 +106,7 @@ naming the property.
 | `org4j.otp.send-waits[n]` | wait after the nth code in a window, when longer than `resend-after` |
 | `org4j.otp.devices.max-sends`, `.resend-after`, `.send-waits[n]` | the same limits per device, across subjects |
 | `org4j.otp.addresses.max-sends`, `.resend-after`, `.send-waits[n]` | the same limits per network address |
+| `org4j.otp.step-ttl` | how long a step token stays valid; needed only for step tokens |
 
 Device and address limits are checked before the code and counted after it is issued, so a few
 concurrent requests can pass the same last slot.
@@ -93,6 +121,7 @@ concurrent requests can pass the same last slot.
 | `OTP_SEND_LIMIT` | 429 | too many codes sent in this window; `Retry-After` |
 | `OTP_RESEND_TOO_EARLY` | 429 | a code was just sent; `Retry-After` |
 | `OTP_UNAVAILABLE` | 503 | Valkey can't be reached |
+| `OTP_STEP_INVALID` | 400 | the step token is missing, spent, expired, or another flow's, subject's or device's |
 
 ## Customer identity (SRS-IDENTITY)
 
@@ -111,6 +140,7 @@ org4j.otp:
   send-waits: {3: 5m, 5: 15m, 7: 60m}
   devices: {max-sends: 10, resend-after: 59s}  # the SRS sets no numbers for these two
   addresses: {max-sends: 50, resend-after: 0s}
+  step-ttl: 5m           # SET-03, 1 to 10 minutes
 ```
 
 | Row | Met by |
@@ -119,9 +149,11 @@ org4j.otp:
 | FR-02 | single use in one script, constant-time compare, any letter case, flow, phone and device; an unreadable entry is missing |
 | FR-03 | wrong codes per flow and phone across codes, `lockout`, cleared by a right code; `OtpLocked` for the SMS |
 | FR-04 | `resend-after` and `send-waits` per phone, `devices` and `addresses` apart |
+| FR-05 | `verifyForStep`: one step token per flow and phone, bound to the device (the DPoP key), single use, `step-ttl` |
 | ERR-01 – ERR-03 | `OTP_INVALID` / `OTP_EXPIRED`, `OTP_ATTEMPTS_EXCEEDED`, `OTP_RESEND_TOO_EARLY` / `OTP_SEND_LIMIT`, each with Retry-After where there is a wait |
 
-FR-05 to FR-07 are the identity service's. Integration tests `fr01…` to `fr04…` check each row.
+The identity service keeps the rest: FR-05's next step and whether the number has an account, and
+FR-06 and FR-07. Integration tests `fr01…` to `fr05…` check each row.
 
 ## Metrics
 
@@ -133,15 +165,6 @@ In the app's meter registry, or the global one without it.
 | `org4j.otp.verified` | `flow` |
 | `org4j.otp.rejected` | `flow`, `reason` (the error code) |
 
-## Beans you can replace
-
-| Bean | Default |
-|---|---|
-| `OtpService` | built from the properties once Valkey is configured |
-
 ## Tests
 
-| Command | Covers |
-|---|---|
-| `./gradlew test` | codes and keys, how every script answer becomes an error with `Retry-After`, Valkey down, the property checks |
-| `./gradlew integrationTest` | a real Valkey: single use under 20 concurrent checks, flows apart, nothing readable stored, lockout across codes, send limit, cooldown, Valkey down, counters, and FR-01 – FR-04 of the identity SRS |
+`./gradlew test` runs on its own; `./gradlew integrationTest` starts Valkey in Docker.

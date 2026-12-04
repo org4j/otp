@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -27,8 +28,8 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Issues and checks one-time codes. Each call is one Lua script in Valkey, so the limits hold and a
- * code works once even under concurrent requests. Valkey keeps only keyed hashes of the code, the
- * subject, the device and the address.
+ * code works once even under concurrent requests. Valkey keeps keyed hashes of the code, the
+ * subject, the device, the address and the step token; only a code's note is kept as given.
  *
  * <p>A flow ({@code "sign-up"}, {@code "recovery"}) has its own codes and limits, and names the
  * metrics. The subject is compared exactly: normalize it (lower-case an email, say) before every
@@ -40,10 +41,12 @@ public class OtpService {
 
   private static final SecureRandom RANDOM = new SecureRandom();
 
-  private static final ValkeyScript<List<Long>> ISSUE = script(OtpConstants.ISSUE_SCRIPT);
-  private static final ValkeyScript<List<Long>> VERIFY = script(OtpConstants.VERIFY_SCRIPT);
-  private static final ValkeyScript<List<Long>> CHECK = script(OtpConstants.CHECK_SCRIPT);
-  private static final ValkeyScript<List<Long>> RECORD = script(OtpConstants.RECORD_SCRIPT);
+  private static final ValkeyScript<List<Object>> ISSUE = script(OtpConstants.ISSUE_SCRIPT);
+  private static final ValkeyScript<List<Object>> VERIFY = script(OtpConstants.VERIFY_SCRIPT);
+  private static final ValkeyScript<List<Object>> CHECK = script(OtpConstants.CHECK_SCRIPT);
+  private static final ValkeyScript<List<Object>> RECORD = script(OtpConstants.RECORD_SCRIPT);
+  private static final ValkeyScript<List<Object>> STEP = script(OtpConstants.STEP_SCRIPT);
+  private static final ValkeyScript<List<Object>> SPEND = script(OtpConstants.SPEND_SCRIPT);
 
   private final ValkeyKeys valkey;
   private final OtpProperties properties;
@@ -104,6 +107,17 @@ public class OtpService {
    *     OtpExceptionStatus#OTP_UNAVAILABLE} without Valkey
    */
   public IssuedCode issue(OtpRequest request) {
+    return issue(request, OtpConstants.NO_NOTE);
+  }
+
+  /**
+   * As {@link #issue(OtpRequest)}, keeping {@code note} with the code; {@link #spendStep} gives it
+   * back. The note is stored as given, not hashed: an ID, say, never a secret. An empty note is
+   * none.
+   *
+   * @throws GeneralException as {@link #issue(OtpRequest)}
+   */
+  public IssuedCode issue(OtpRequest request, String note) {
     var limits = limits(request);
     limits.forEach(this::check);
     var code = randomCode();
@@ -114,6 +128,7 @@ public class OtpService {
     args.add(String.valueOf(properties.ttl().toMillis()));
     args.add(String.valueOf(properties.maxAttempts()));
     args.add(String.valueOf(properties.resendAfter().toMillis()));
+    args.add(note);
     args.addAll(waits(properties.sendWaits()));
     var result =
         run(
@@ -125,7 +140,8 @@ public class OtpService {
                         OtpConstants.KEY_SENDS,
                         OtpConstants.KEY_CODE,
                         OtpConstants.KEY_ATTEMPTS,
-                        OtpConstants.KEY_LAST),
+                        OtpConstants.KEY_LAST,
+                        OtpConstants.KEY_NOTE),
                     args.toArray()));
     switch (status(result)) {
       case -1 -> throw refused(OtpExceptionStatus.OTP_SEND_LIMIT, result);
@@ -152,7 +168,7 @@ public class OtpService {
 
   /**
    * Accepts the subject's current code once, from the device it was issued to; returning normally
-   * means it was right.
+   * means it was right. The code's note is dropped.
    *
    * @throws GeneralException {@link OtpExceptionStatus#OTP_INVALID}, {@link
    *     OtpExceptionStatus#OTP_EXPIRED}, {@link OtpExceptionStatus#OTP_ATTEMPTS_EXCEEDED} with
@@ -160,6 +176,61 @@ public class OtpService {
    *     OtpExceptionStatus#OTP_UNAVAILABLE} without Valkey
    */
   public void verify(OtpRequest request, String code) {
+    accept(request, code);
+  }
+
+  /**
+   * Accepts the code as {@link #verify(OtpRequest, String)} does and opens the flow's next step
+   * once, for {@code step-ttl}, to the same subject on the same device. The step replaces the
+   * subject's earlier one in the flow and takes over the code's note.
+   *
+   * @throws IllegalStateException if {@code step-ttl} is not set; the code is not checked
+   * @throws GeneralException as {@link #verify(OtpRequest, String)}; {@link
+   *     OtpExceptionStatus#OTP_UNAVAILABLE} also when Valkey fails after the code was accepted,
+   *     which spends the code
+   */
+  public IssuedStep verifyForStep(OtpRequest request, String code) {
+    var ttl = properties.stepTtl();
+    if (ttl == null) {
+      throw new IllegalStateException(OtpConstants.STEP_TTL_MISSING);
+    }
+    var note = accept(request, code);
+    var bytes = new byte[OtpConstants.STEP_TOKEN_BYTES];
+    RANDOM.nextBytes(bytes);
+    var token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    run(
+        () ->
+            valkey.execute(
+                STEP,
+                subjectKeys(request, OtpConstants.KEY_STEP),
+                stepHash(token, request.device()),
+                String.valueOf(ttl.toMillis()),
+                note == null ? OtpConstants.NO_NOTE : note));
+    return new IssuedStep(token, Instant.now().plus(ttl));
+  }
+
+  /**
+   * Spends a step token from {@link #verifyForStep}; returning normally means the step may go on.
+   *
+   * @throws GeneralException {@link OtpExceptionStatus#OTP_STEP_INVALID} if it is missing, spent,
+   *     expired, or for another flow, subject or device; {@link OtpExceptionStatus#OTP_UNAVAILABLE}
+   *     without Valkey
+   */
+  public SpentStep spendStep(OtpRequest request, String token) {
+    var result =
+        run(
+            () ->
+                valkey.execute(
+                    SPEND,
+                    subjectKeys(request, OtpConstants.KEY_STEP),
+                    stepHash(token, request.device())));
+    if (status(result) != 1) {
+      throw rejected(request.flow(), new GeneralException(OtpExceptionStatus.OTP_STEP_INVALID));
+    }
+    return new SpentStep(note(result));
+  }
+
+  private @Nullable String accept(OtpRequest request, String code) {
     var flow = request.flow();
     var lockout = properties.lockout() == null ? 0 : properties.lockout().toMillis();
     var result =
@@ -167,7 +238,11 @@ public class OtpService {
             () ->
                 valkey.execute(
                     VERIFY,
-                    subjectKeys(request, OtpConstants.KEY_CODE, OtpConstants.KEY_ATTEMPTS),
+                    subjectKeys(
+                        request,
+                        OtpConstants.KEY_CODE,
+                        OtpConstants.KEY_ATTEMPTS,
+                        OtpConstants.KEY_NOTE),
                     String.valueOf(properties.maxAttempts()),
                     String.valueOf(properties.sendWindow().toMillis()),
                     codeHash(code, request.device()),
@@ -190,6 +265,7 @@ public class OtpService {
       }
       default -> throw rejected(flow, new GeneralException(OtpExceptionStatus.OTP_EXPIRED));
     }
+    return note(result);
   }
 
   private void check(Limited limited) {
@@ -268,15 +344,20 @@ public class OtpService {
     return e;
   }
 
-  private static GeneralException refused(OtpExceptionStatus status, List<Long> result) {
-    return new GeneralException(status).retryAfter(Duration.ofMillis(Math.max(1, result.get(1))));
+  private static GeneralException refused(OtpExceptionStatus status, List<Object> result) {
+    var wait = ((Number) result.get(1)).longValue();
+    return new GeneralException(status).retryAfter(Duration.ofMillis(Math.max(1, wait)));
   }
 
-  private static int status(List<Long> result) {
-    return result.getFirst().intValue();
+  private static int status(List<Object> result) {
+    return ((Number) result.getFirst()).intValue();
   }
 
-  private static List<Long> run(Supplier<List<Long>> script) {
+  private static @Nullable String note(List<Object> result) {
+    return result.size() > 2 ? (String) result.get(2) : null;
+  }
+
+  private static List<Object> run(Supplier<List<Object>> script) {
     try {
       return script.get();
     } catch (GeneralException e) {
@@ -293,8 +374,8 @@ public class OtpService {
 
   // The cast changes only the static type: Spring uses the class to choose a multi-bulk reply.
   @SuppressWarnings("unchecked")
-  private static ValkeyScript<List<Long>> script(String path) {
-    return ValkeyScript.ofClassPath(path, (Class<List<Long>>) (Class<?>) List.class);
+  private static ValkeyScript<List<Object>> script(String path) {
+    return ValkeyScript.ofClassPath(path, (Class<List<Object>>) (Class<?>) List.class);
   }
 
   private List<String> subjectKeys(OtpRequest request, String... parts) {
@@ -321,6 +402,11 @@ public class OtpService {
   private String codeHash(String code, @Nullable String device) {
     var normalized = OtpConstants.HASH_CODE + code.toUpperCase(Locale.ROOT);
     return hash(device == null ? normalized : normalized + OtpConstants.HASH_BOUND_TO + device);
+  }
+
+  private String stepHash(String token, @Nullable String device) {
+    var bound = OtpConstants.HASH_STEP + token;
+    return hash(device == null ? bound : bound + OtpConstants.HASH_BOUND_TO + device);
   }
 
   private String hash(String value) {

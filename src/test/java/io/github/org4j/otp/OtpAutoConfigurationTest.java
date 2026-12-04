@@ -161,7 +161,9 @@ class OtpAutoConfigurationTest {
       "send-waits[0], 1m",
       "send-waits[3], -1s",
       "devices.max-sends, 0",
-      "addresses.resend-after, -1s"
+      "addresses.resend-after, -1s",
+      "step-ttl, 0s",
+      "step-ttl, 500us"
     })
     void anUnworkableOptionalLimitStopsStartup(String property, String value) {
       runner
@@ -189,11 +191,14 @@ class OtpAutoConfigurationTest {
               "org4j.otp.devices.max-sends=10",
               "org4j.otp.devices.resend-after=59s",
               "org4j.otp.addresses.max-sends=50",
-              "org4j.otp.addresses.resend-after=0s")
+              "org4j.otp.addresses.resend-after=0s",
+              "org4j.otp.step-ttl=5m")
           .run(
-              context ->
-                  assertThat(context.getBean(OtpProperties.class).sendWaits())
-                      .containsEntry(7, Duration.ofMinutes(60)));
+              context -> {
+                var properties = context.getBean(OtpProperties.class);
+                assertThat(properties.sendWaits()).containsEntry(7, Duration.ofMinutes(60));
+                assertThat(properties.stepTtl()).isEqualTo(Duration.ofMinutes(5));
+              });
     }
 
     // Valkey counts in milliseconds: a send window of 0 ms deletes the counters as they are

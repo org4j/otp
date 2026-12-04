@@ -8,4 +8,11 @@ import java.time.Instant;
  * @param code the code to deliver
  * @param expiresAt when it stops working
  */
-public record IssuedCode(String code, Instant expiresAt) {}
+public record IssuedCode(String code, Instant expiresAt) {
+
+  // The code signs the customer in: keep it out of logs that print the record.
+  @Override
+  public String toString() {
+    return "IssuedCode[expiresAt=" + expiresAt + "]";
+  }
+}
