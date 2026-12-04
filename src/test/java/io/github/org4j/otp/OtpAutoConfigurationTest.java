@@ -178,7 +178,7 @@ class OtpAutoConfigurationTest {
     }
 
     @Test
-    void theIdentityRulesStart() {
+    void everyOptionalLimitStarts() {
       runner
           .withPropertyValues(LIMITS)
           .withPropertyValues(
