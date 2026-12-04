@@ -339,7 +339,8 @@ class OtpServiceIT {
     }
   }
 
-  // The identity service's rules: SRS-IDENTITY FR-01 to FR-04, BRD BRL-02 to BRL-04.
+  // The identity service's rules from SRS-IDENTITY and BRD BRL-02 to BRL-04; each test names its
+  // row.
   @Nested
   class IdentityRules {
 
