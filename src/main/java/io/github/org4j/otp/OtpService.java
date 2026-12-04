@@ -31,9 +31,9 @@ import org.slf4j.LoggerFactory;
  * code works once even under concurrent requests. Valkey keeps keyed hashes of the code, the
  * subject, the device, the address and the step token; only a code's note is kept as given.
  *
- * <p>A flow ({@code "sign-up"}, {@code "recovery"}) has its own codes and limits, and names the
- * metrics. The subject is compared exactly: normalize it (lower-case an email, say) before every
- * call, or each spelling gets limits of its own. A code is compared in any letter case.
+ * <p>A flow has its own codes, limits and step tokens, and names the metrics. The subject is
+ * compared exactly, so each spelling of it has limits of its own. A code is compared in any letter
+ * case.
  */
 public class OtpService {
 
