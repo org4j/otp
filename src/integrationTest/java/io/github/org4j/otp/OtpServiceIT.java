@@ -135,6 +135,37 @@ class OtpServiceIT {
   }
 
   @Nested
+  class Withdrawing {
+
+    private static final OtpRequest REQUEST = new OtpRequest(FLOW, EMAIL, "key-a", null);
+
+    @Test
+    void aWithdrawnCodeOpensNothing() {
+      var code = otp.issue(REQUEST, "request-1").code();
+      otp.withdraw(REQUEST);
+      assertThatThrownBy(() -> otp.verifyForStep(REQUEST, code))
+          .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_EXPIRED));
+      assertThat(redis.keys("otp:*"))
+          .noneMatch(key -> key.endsWith(":code") || key.endsWith(":note"));
+    }
+
+    @Test
+    void aWithdrawnCodeStillCountsTowardTheLimits() {
+      otp.issue(REQUEST);
+      otp.withdraw(REQUEST);
+      otp.issue(REQUEST);
+      assertThatThrownBy(() -> otp.issue(REQUEST))
+          .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_SEND_LIMIT));
+    }
+
+    @Test
+    void withdrawingWithNoCodeDoesNothing() {
+      otp.withdraw(REQUEST);
+      otp.verify(REQUEST, otp.issue(REQUEST).code());
+    }
+  }
+
+  @Nested
   class Steps {
 
     private static final OtpRequest REQUEST = new OtpRequest(FLOW, EMAIL, "key-a", null);

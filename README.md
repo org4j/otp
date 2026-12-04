@@ -36,6 +36,9 @@ var spent = otp.spendStep(request, step.token()); // later, before the next step
 spent.note(); // requestId, or null if the code had none
 ```
 
+If the code can't be delivered, `otp.withdraw(request)` deletes it and its note, so it opens
+nothing; the send still counts toward the limits.
+
 `OtpService` is built from the properties once Valkey is configured; a bean of your own replaces it.
 
 ## How a code behaves
@@ -76,7 +79,7 @@ spent.note(); // requestId, or null if the code had none
 | `…:attempts` | wrong codes in this send window |
 | `…:sends` | codes sent in this send window |
 | `…:last` | set for the wait after a code |
-| `…:note` | the code's note as given, for `ttl` |
+| `…:note` | the code's note as given, for `ttl`; `withdraw` deletes it with the code |
 | `…:step` | hash of the step token, and the note, for `step-ttl` |
 | `<key-prefix>:<flow>:device:{<device hash>}:sends`, `…:last` | the same for a device; `address` for a network address |
 

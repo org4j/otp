@@ -175,6 +175,33 @@ class OtpServiceTest {
   }
 
   @Nested
+  class Withdrawing {
+
+    @Test
+    void aWithdrawnCodeLosesItsCodeAndNoteKeysOnly() {
+      scriptAnswers(1, 0);
+      otp.withdraw(new OtpRequest("registration", "aziz@example.uz", "key-a", null));
+      @SuppressWarnings("unchecked")
+      ArgumentCaptor<List<String>> keys = ArgumentCaptor.forClass(List.class);
+      verify(valkey)
+          .execute(
+              ArgumentMatchers.<ValkeyScript<List<Long>>>any(),
+              keys.capture(),
+              any(Object[].class));
+      assertThat(keys.getValue())
+          .hasSize(2)
+          .anyMatch(key -> key.endsWith(":code"))
+          .anyMatch(key -> key.endsWith(":note"));
+    }
+
+    @Test
+    void withoutValkeyNothingIsWithdrawn() {
+      scriptFails(new GeneralException(ValkeyExceptionStatus.VALKEY_UNAVAILABLE));
+      assertUnavailable(() -> otp.withdraw(new OtpRequest("f", "s", null, null)));
+    }
+  }
+
+  @Nested
   class Steps {
 
     private static final OtpRequest REQUEST = new OtpRequest("f", "s", "key-a", null);

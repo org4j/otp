@@ -47,6 +47,7 @@ public class OtpService {
   private static final ValkeyScript<List<Object>> RECORD = script(OtpConstants.RECORD_SCRIPT);
   private static final ValkeyScript<List<Object>> STEP = script(OtpConstants.STEP_SCRIPT);
   private static final ValkeyScript<List<Object>> SPEND = script(OtpConstants.SPEND_SCRIPT);
+  private static final ValkeyScript<List<Object>> WITHDRAW = script(OtpConstants.WITHDRAW_SCRIPT);
 
   private final ValkeyKeys valkey;
   private final OtpProperties properties;
@@ -155,6 +156,19 @@ public class OtpService {
     // The code is out: a failure to count it must not withhold it.
     limits.forEach(this::record);
     return new IssuedCode(code, Instant.now().plus(properties.ttl()));
+  }
+
+  /**
+   * Withdraws the subject's current code and its note, for a code the caller could not deliver: it
+   * opens nothing. The send still counts toward the limits and waits.
+   *
+   * @throws GeneralException {@link OtpExceptionStatus#OTP_UNAVAILABLE} without Valkey
+   */
+  public void withdraw(OtpRequest request) {
+    run(
+        () ->
+            valkey.execute(
+                WITHDRAW, subjectKeys(request, OtpConstants.KEY_CODE, OtpConstants.KEY_NOTE)));
   }
 
   /**
