@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import io.github.org4j.error.GeneralException;
@@ -57,7 +58,7 @@ class OtpServiceTest {
               keys.capture(),
               any(Object[].class));
       assertThat(keys.getValue())
-          .hasSize(4)
+          .hasSize(5)
           .allMatch(key -> key.matches("otp:registration:\\{[0-9a-f]{64}}:\\w+"))
           .noneMatch(key -> key.contains("aziz"));
       assertThat(keys.getValue().stream().map(key -> key.substring(0, key.indexOf('}'))).distinct())
@@ -72,6 +73,17 @@ class OtpServiceTest {
       assertRefused(() -> otp.issue("f", "s"), OtpExceptionStatus.OTP_RESEND_TOO_EARLY, 41_500);
       scriptAnswers(-3, 120_000);
       assertRefused(() -> otp.issue("f", "s"), OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED, 120_000);
+    }
+
+    @Test
+    void aNoteGoesWithTheCodeAsGiven() {
+      scriptAnswers(1, 0);
+      otp.issue(new OtpRequest("f", "s", null, null), "request-1");
+      @SuppressWarnings("unchecked")
+      ArgumentCaptor<Object[]> args = ArgumentCaptor.forClass(Object[].class);
+      verify(valkey)
+          .execute(ArgumentMatchers.<ValkeyScript<List<Long>>>any(), anyList(), args.capture());
+      assertThat(args.getValue()).contains("request-1");
     }
 
     @Test
@@ -158,6 +170,74 @@ class OtpServiceTest {
   }
 
   @Nested
+  class Steps {
+
+    private static final OtpRequest REQUEST = new OtpRequest("f", "s", "key-a", null);
+
+    private final OtpService steps =
+        new OtpService(valkey, withSteps(Duration.ofMinutes(5)), meters);
+
+    @Test
+    void aRightCodeOpensAStepForStepTtl() {
+      scriptAnswers(1, 0);
+      var before = Instant.now();
+      var step = steps.verifyForStep(REQUEST, "123456");
+      assertThat(step.token()).matches("[A-Za-z0-9_-]{43}");
+      assertThat(step.expiresAt())
+          .isBetween(before.plus(Duration.ofMinutes(5)), Instant.now().plus(Duration.ofMinutes(5)));
+      assertThat(meters.counter("org4j.otp.verified", "flow", "f").count()).isEqualTo(1);
+    }
+
+    @Test
+    void aWrongCodeOpensNoStep() {
+      scriptAnswers(-1, 0);
+      assertRejected(() -> steps.verifyForStep(REQUEST, "000000"), OtpExceptionStatus.OTP_INVALID);
+      verify(valkey, times(1))
+          .execute(
+              ArgumentMatchers.<ValkeyScript<List<Long>>>any(), anyList(), any(Object[].class));
+    }
+
+    @Test
+    void withoutStepTtlNoCodeIsSpent() {
+      assertThatThrownBy(() -> otp.verifyForStep(REQUEST, "123456"))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("org4j.otp.step-ttl");
+      verifyNoInteractions(valkey);
+    }
+
+    @Test
+    void aSpentStepGivesBackItsCodesNote() {
+      when(valkey.execute(
+              ArgumentMatchers.<ValkeyScript<List<Object>>>any(), anyList(), any(Object[].class)))
+          .thenReturn(List.of(1L, 0L, "request-1"));
+      assertThat(steps.spendStep(REQUEST, "token").note()).isEqualTo("request-1");
+    }
+
+    @Test
+    void aStepWithoutANoteGivesNone() {
+      scriptAnswers(1, 0);
+      assertThat(steps.spendStep(REQUEST, "token").note()).isNull();
+    }
+
+    @Test
+    void anUnknownOrSpentStepIsInvalid() {
+      scriptAnswers(0, 0);
+      assertRejected(() -> steps.spendStep(REQUEST, "token"), OtpExceptionStatus.OTP_STEP_INVALID);
+      assertThat(
+              meters
+                  .counter("org4j.otp.rejected", "flow", "f", "reason", "OTP_STEP_INVALID")
+                  .count())
+          .isEqualTo(1);
+    }
+
+    @Test
+    void aStepPrintsWithoutItsToken() {
+      assertThat(new IssuedStep("secret-token", Instant.EPOCH).toString())
+          .doesNotContain("secret-token");
+    }
+  }
+
+  @Nested
   class WithoutValkey {
 
     @Test
@@ -165,6 +245,10 @@ class OtpServiceTest {
       scriptFails(new GeneralException(ValkeyExceptionStatus.VALKEY_UNAVAILABLE));
       assertUnavailable(() -> otp.issue("f", "s"));
       assertUnavailable(() -> otp.verify("f", "s", "123456"));
+      var steps = new OtpService(valkey, withSteps(Duration.ofMinutes(5)), meters);
+      var request = new OtpRequest("f", "s", "key-a", null);
+      assertUnavailable(() -> steps.verifyForStep(request, "123456"));
+      assertUnavailable(() -> steps.spendStep(request, "token"));
     }
 
     @Test
@@ -203,6 +287,25 @@ class OtpServiceTest {
         Duration.ofMinutes(15),
         Duration.ofSeconds(60),
         "otp");
+  }
+
+  private static OtpProperties withSteps(Duration stepTtl) {
+    var limits = properties("test-secret", 6);
+    return new OtpProperties(
+        limits.secret(),
+        limits.length(),
+        limits.ttl(),
+        limits.maxAttempts(),
+        limits.maxSends(),
+        limits.sendWindow(),
+        limits.resendAfter(),
+        limits.keyPrefix(),
+        null,
+        null,
+        null,
+        null,
+        null,
+        stepTtl);
   }
 
   private void scriptAnswers(long status, long millis) {

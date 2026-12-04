@@ -12,10 +12,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.ResourceBundle;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
@@ -48,7 +50,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
       "org4j.otp.max-sends=2",
       "org4j.otp.send-window=15m",
       "org4j.otp.resend-after=0s",
-      "org4j.otp.key-prefix=otp"
+      "org4j.otp.key-prefix=otp",
+      "org4j.otp.step-ttl=5m"
     })
 @Testcontainers
 class OtpServiceIT {
@@ -140,6 +143,104 @@ class OtpServiceIT {
       var keys = redis.keys("otp:*");
       assertThat(keys).isNotEmpty().noneMatch(key -> key.contains(EMAIL));
       assertThat(keys.stream().map(key -> redis.opsForValue().get(key))).noneMatch(code::equals);
+    }
+  }
+
+  @Nested
+  class Steps {
+
+    private static final OtpRequest REQUEST = new OtpRequest(FLOW, EMAIL, "key-a", null);
+
+    @Test
+    void aStepGivesBackItsCodesNoteOnce() {
+      var step = otp.verifyForStep(REQUEST, otp.issue(REQUEST, "request-1").code());
+      assertThat(otp.spendStep(REQUEST, step.token()).note()).isEqualTo("request-1");
+      assertThatThrownBy(() -> otp.spendStep(REQUEST, step.token()))
+          .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_STEP_INVALID));
+    }
+
+    @Test
+    void aNewCodeDropsTheLastCodesNote() {
+      otp.issue(REQUEST, "request-1");
+      var step = otp.verifyForStep(REQUEST, otp.issue(REQUEST).code());
+      assertThat(otp.spendStep(REQUEST, step.token()).note()).isNull();
+    }
+
+    @Test
+    void aPlainCheckDropsTheNote() {
+      otp.verify(REQUEST, otp.issue(REQUEST, "request-1").code());
+      assertThat(redis.keys("otp:*")).noneMatch(key -> key.endsWith(":note"));
+    }
+
+    @Test
+    void aStepBelongsToItsFlowSubjectAndDevice() {
+      var step = otp.verifyForStep(REQUEST, otp.issue(REQUEST).code());
+      for (var other :
+          List.of(
+              new OtpRequest("password-reset", EMAIL, "key-a", null),
+              new OtpRequest(FLOW, "another@example.uz", "key-a", null),
+              new OtpRequest(FLOW, EMAIL, "key-b", null))) {
+        assertThatThrownBy(() -> otp.spendStep(other, step.token()))
+            .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_STEP_INVALID));
+      }
+      otp.spendStep(REQUEST, step.token());
+    }
+
+    @Test
+    void aNewStepReplacesTheLastOne() {
+      var first = otp.verifyForStep(REQUEST, otp.issue(REQUEST).code());
+      var second = otp.verifyForStep(REQUEST, otp.issue(REQUEST).code());
+      assertThatThrownBy(() -> otp.spendStep(REQUEST, first.token()))
+          .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_STEP_INVALID));
+      otp.spendStep(REQUEST, second.token());
+    }
+
+    @Test
+    void aStepWorksOnceEvenUnderConcurrentRequests() throws Exception {
+      var step = otp.verifyForStep(REQUEST, otp.issue(REQUEST).code());
+      var spent = new AtomicInteger();
+      try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+        var start = new CountDownLatch(1);
+        for (int i = 0; i < 20; i++) {
+          pool.submit(
+              () -> {
+                start.await();
+                try {
+                  otp.spendStep(REQUEST, step.token());
+                  spent.incrementAndGet();
+                } catch (GeneralException ignored) {
+                  // invalid: another request spent it first
+                }
+                return null;
+              });
+        }
+        start.countDown();
+      }
+      assertThat(spent).hasValue(1);
+    }
+
+    @Test
+    void aStepLivesStepTtl() {
+      withService(
+          new String[] {"org4j.otp.step-ttl=2m"},
+          service -> {
+            service.verifyForStep(REQUEST, service.issue(REQUEST).code());
+            var key = redis.keys("otp:" + FLOW + ":*:step").iterator().next();
+            assertThat(redis.getExpire(key, TimeUnit.MILLISECONDS))
+                .isGreaterThan(Duration.ofMinutes(1).toMillis())
+                .isLessThanOrEqualTo(Duration.ofMinutes(2).toMillis());
+          });
+    }
+
+    @Test
+    void neitherTheTokenNorTheSubjectIsStored() {
+      var step = otp.verifyForStep(REQUEST, otp.issue(REQUEST, "request-1").code());
+      var keys = redis.keys("otp:*");
+      assertThat(keys).noneMatch(key -> key.contains(EMAIL) || key.contains(step.token()));
+      var stepKey = keys.stream().filter(key -> key.endsWith(":step")).findFirst().orElseThrow();
+      assertThat(redis.opsForHash().values(stepKey))
+          .isNotEmpty()
+          .noneMatch(value -> value.toString().contains(step.token()));
     }
   }
 
@@ -339,6 +440,25 @@ class OtpServiceIT {
     }
 
     @Test
+    void fr05ARightCodeOpensOneStepForItsFlowPhoneAndKey() {
+      withService(
+          concat(RULES, "org4j.otp.step-ttl=5m"),
+          service -> {
+            var code = service.issue(from("key-a"), "request-1").code();
+            var before = Instant.now();
+            var step = service.verifyForStep(from("key-a"), code);
+            assertThat(step.expiresAt())
+                .isBetween(before.plus(Duration.ofMinutes(5)), Instant.now().plusSeconds(300));
+            assertThatThrownBy(() -> service.spendStep(from("key-b"), step.token()))
+                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_STEP_INVALID));
+            assertThat(service.spendStep(from("key-a"), step.token()).note())
+                .isEqualTo("request-1");
+            assertThatThrownBy(() -> service.spendStep(from("key-a"), step.token()))
+                .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_STEP_INVALID));
+          });
+    }
+
+    @Test
     void fr04TheWaitGrowsWithTheCodesSent() {
       withService(
           concat(RULES, "org4j.otp.send-waits[3]=5m"),
@@ -438,7 +558,8 @@ class OtpServiceIT {
             "org4j.otp.max-sends=3",
             "org4j.otp.send-window=15m",
             "org4j.otp.resend-after=0s",
-            "org4j.otp.key-prefix=otp")
+            "org4j.otp.key-prefix=otp",
+            "org4j.otp.step-ttl=5m")
         .withPropertyValues(properties)
         .run(test::accept);
   }
