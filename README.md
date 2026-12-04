@@ -172,7 +172,4 @@ In the app's meter registry, or the global one without it.
 
 ## Tests
 
-| Command | Covers |
-|---|---|
-| `./gradlew test` | codes, step tokens and keys, how every script answer becomes an error with `Retry-After`, Valkey down, the property checks |
-| `./gradlew integrationTest` | a real Valkey: codes and step tokens single use under 20 concurrent requests, flows and devices apart, notes, nothing readable stored, lockout across codes, send limit, cooldown, Valkey down, counters, and FR-01 – FR-05 of the identity SRS |
+`./gradlew test` runs on its own; `./gradlew integrationTest` starts Valkey in Docker.
