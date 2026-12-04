@@ -119,9 +119,18 @@ public class OtpService {
    * @throws GeneralException as {@link #issue(OtpRequest)}
    */
   public IssuedCode issue(OtpRequest request, String note) {
+    return issue(request, note, randomCode());
+  }
+
+  /**
+   * As {@link #issue(OtpRequest, String)}, with a code the caller chose instead of a random one,
+   * such as the known code of a test subject. Its limits, expiry and device are a random code's.
+   *
+   * @throws GeneralException as {@link #issue(OtpRequest)}
+   */
+  public IssuedCode issue(OtpRequest request, String note, String code) {
     var limits = limits(request);
     limits.forEach(this::check);
-    var code = randomCode();
     var args = new ArrayList<Object>();
     args.add(String.valueOf(properties.maxSends()));
     args.add(String.valueOf(properties.sendWindow().toMillis()));

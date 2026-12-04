@@ -50,6 +50,7 @@ nothing; the send still counts toward the limits.
 | a code is checked in another flow | `OTP_EXPIRED`: each flow has its own codes and limits |
 | a code is checked from another device | `OTP_INVALID`, and it counts as a wrong code |
 | a code is typed in lower case | accepted |
+| the caller chooses the code (`issue(request, note, code)`), e.g. a test subject's known code | it behaves as a random code: the same limits, expiry and device |
 | the stored entry can't be read | `OTP_EXPIRED`, as if missing |
 | `max-attempts` wrong codes in a row, across codes | locked for `lockout` (else until the send window ends): no new code, not even the right one. That last wrong code already gets `OTP_ATTEMPTS_EXCEEDED`, and `OtpLocked` is published |
 | `max-sends` codes in a send window | no more codes until the window ends |

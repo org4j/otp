@@ -118,6 +118,17 @@ class OtpServiceIT {
     }
 
     @Test
+    void aChosenCodeWorksAsARandomOneDoes() {
+      var request = new OtpRequest(FLOW, SUBJECT, null, null);
+      var issued = otp.issue(request, "", "TEST42");
+
+      assertThat(issued.code()).isEqualTo("TEST42");
+      assertThatThrownBy(() -> otp.verify(FLOW, SUBJECT, "OTHER1"))
+          .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_INVALID));
+      otp.verify(FLOW, SUBJECT, "test42");
+    }
+
+    @Test
     void aCodeBelongsToItsFlow() {
       var code = otp.issue(FLOW, SUBJECT);
       assertThatThrownBy(() -> otp.verify("flow-b", SUBJECT, code))
