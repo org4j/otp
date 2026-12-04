@@ -87,6 +87,11 @@ class OtpServiceTest {
     }
 
     @Test
+    void anIssuedCodePrintsWithoutItsCode() {
+      assertThat(new IssuedCode("K7M2QX", Instant.EPOCH).toString()).doesNotContain("K7M2QX");
+    }
+
+    @Test
     void aRefusalLiftingNowStillWaitsAMillisecond() {
       scriptAnswers(-1, -2);
       assertRefused(() -> otp.issue("f", "s"), OtpExceptionStatus.OTP_SEND_LIMIT, 1);
