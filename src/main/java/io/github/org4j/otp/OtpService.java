@@ -28,8 +28,8 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Issues and checks one-time codes. Each call is one Lua script in Valkey, so the limits hold and a
- * code works once even under concurrent requests. Valkey keeps only keyed hashes of the code, the
- * subject, the device, the address and the step token, and a code's note as given.
+ * code works once even under concurrent requests. Valkey keeps keyed hashes of the code, the
+ * subject, the device, the address and the step token; only a code's note is kept as given.
  *
  * <p>A flow ({@code "sign-up"}, {@code "recovery"}) has its own codes and limits, and names the
  * metrics. The subject is compared exactly: normalize it (lower-case an email, say) before every
