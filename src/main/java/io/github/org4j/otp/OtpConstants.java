@@ -1,6 +1,8 @@
 package io.github.org4j.otp;
 
-/** The properties' prefix. */
+/**
+ * The library's Valkey keys, scripts, meters and messages; only the properties' prefix is public.
+ */
 public final class OtpConstants {
 
   /** Every property of this library starts with it. */
