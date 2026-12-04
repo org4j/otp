@@ -81,10 +81,9 @@ spent.note(); // requestId, or null if the code had none
 | `<key-prefix>:<flow>:device:{<device hash>}:sends`, `…:last` | the same for a device; `address` for a network address |
 
 Every hash is HMAC-SHA256 keyed with `org4j.otp.secret`, with `code:`, `subject:`, `device:`,
-`address:` or `step:` before hashing, so nothing stored can be read back but the note; the hash of a
-code or a step token includes its device.
-Hashes are compared in constant time. A subject's keys share one hash tag, so the scripts run on a
-Valkey Cluster too.
+`address:` or `step:` before hashing, so nothing stored can be read back but the note. The hash of a
+code or a step token includes its device. Hashes are compared in constant time. A subject's keys
+share one hash tag, so the scripts run on a Valkey Cluster too.
 
 ## Properties
 
@@ -153,8 +152,8 @@ org4j.otp:
 | FR-05 | `verifyForStep`: one step token per flow and phone, bound to the device (the DPoP key), single use, `step-ttl` |
 | ERR-01 – ERR-03 | `OTP_INVALID` / `OTP_EXPIRED`, `OTP_ATTEMPTS_EXCEEDED`, `OTP_RESEND_TOO_EARLY` / `OTP_SEND_LIMIT`, each with Retry-After where there is a wait |
 
-FR-05's next step and whether the number has an account, FR-06 and FR-07 are the identity
-service's. Integration tests `fr01…` to `fr05…` check each row.
+The identity service keeps the rest: FR-05's next step and whether the number has an account, and
+FR-06 and FR-07. Integration tests `fr01…` to `fr05…` check each row.
 
 ## Metrics
 
