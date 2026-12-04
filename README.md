@@ -36,6 +36,8 @@ var spent = otp.spendStep(request, step.token()); // later, before the next step
 spent.note(); // requestId, or null if the code had none
 ```
 
+`OtpService` is built from the properties once Valkey is configured; a bean of your own replaces it.
+
 ## How a code behaves
 
 | When | Then |
@@ -163,12 +165,6 @@ In the app's meter registry, or the global one without it.
 | `org4j.otp.issued` | `flow` |
 | `org4j.otp.verified` | `flow` |
 | `org4j.otp.rejected` | `flow`, `reason` (the error code) |
-
-## Beans you can replace
-
-| Bean | Default |
-|---|---|
-| `OtpService` | built from the properties once Valkey is configured |
 
 ## Tests
 
