@@ -2,6 +2,7 @@ package io.github.org4j.otp;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.entry;
 
 import io.github.org4j.error.GeneralException;
 import io.github.org4j.valkey.ValkeyAutoConfiguration;
@@ -14,12 +15,15 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.ResourceBundle;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -58,6 +62,7 @@ class OtpServiceIT {
 
   private static final String FLOW = "registration";
   private static final String EMAIL = "aziza@example.uz";
+  private static final String ACCEPTED = "accepted";
 
   @Container
   @ServiceConnection(name = "redis")
@@ -97,25 +102,8 @@ class OtpServiceIT {
     @Test
     void aCodeWorksOnceEvenUnderConcurrentRequests() throws Exception {
       var code = otp.issue(FLOW, EMAIL);
-      var accepted = new AtomicInteger();
-      try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
-        var start = new CountDownLatch(1);
-        for (int i = 0; i < 20; i++) {
-          pool.submit(
-              () -> {
-                start.await();
-                try {
-                  otp.verify(FLOW, EMAIL, code);
-                  accepted.incrementAndGet();
-                } catch (GeneralException ignored) {
-                  // expired: another request used it first
-                }
-                return null;
-              });
-        }
-        start.countDown();
-      }
-      assertThat(accepted).hasValue(1);
+      assertThat(twentyAtOnce(() -> otp.verify(FLOW, EMAIL, code)))
+          .containsOnly(entry(ACCEPTED, 1L), entry(OtpExceptionStatus.OTP_EXPIRED, 19L));
     }
 
     @Test
@@ -198,25 +186,8 @@ class OtpServiceIT {
     @Test
     void aStepWorksOnceEvenUnderConcurrentRequests() throws Exception {
       var step = otp.verifyForStep(REQUEST, otp.issue(REQUEST).code());
-      var spent = new AtomicInteger();
-      try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
-        var start = new CountDownLatch(1);
-        for (int i = 0; i < 20; i++) {
-          pool.submit(
-              () -> {
-                start.await();
-                try {
-                  otp.spendStep(REQUEST, step.token());
-                  spent.incrementAndGet();
-                } catch (GeneralException ignored) {
-                  // invalid: another request spent it first
-                }
-                return null;
-              });
-        }
-        start.countDown();
-      }
-      assertThat(spent).hasValue(1);
+      assertThat(twentyAtOnce(() -> otp.spendStep(REQUEST, step.token())))
+          .containsOnly(entry(ACCEPTED, 1L), entry(OtpExceptionStatus.OTP_STEP_INVALID, 19L));
     }
 
     @Test
@@ -563,6 +534,30 @@ class OtpServiceIT {
             "org4j.otp.step-ttl=5m")
         .withPropertyValues(properties)
         .run(test::accept);
+  }
+
+  // Each outcome is ACCEPTED or the status the call failed with.
+  private static Map<Object, Long> twentyAtOnce(Runnable call) throws Exception {
+    var outcomes = new ConcurrentLinkedQueue<Object>();
+    try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+      var start = new CountDownLatch(1);
+      for (int i = 0; i < 20; i++) {
+        pool.submit(
+            () -> {
+              start.await();
+              try {
+                call.run();
+                outcomes.add(ACCEPTED);
+              } catch (GeneralException e) {
+                outcomes.add(e.getStatus());
+              }
+              return null;
+            });
+      }
+      start.countDown();
+    }
+    return outcomes.stream()
+        .collect(Collectors.groupingBy(Function.identity(), Collectors.counting()));
   }
 
   private static String[] concat(String[] first, String... more) {
