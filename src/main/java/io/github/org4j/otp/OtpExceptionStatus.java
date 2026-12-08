@@ -1,6 +1,6 @@
 package io.github.org4j.otp;
 
-import io.github.org4j.error.StatusThrowable;
+import io.github.org4j.error.exception.StatusThrowable;
 
 /** Why a code was not issued or not accepted; each one's HTTP status is in the README. */
 public enum OtpExceptionStatus implements StatusThrowable {

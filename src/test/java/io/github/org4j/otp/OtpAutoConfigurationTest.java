@@ -7,7 +7,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import io.github.org4j.error.GeneralException;
+import io.github.org4j.error.exception.GeneralException;
 import io.github.org4j.valkey.ValkeyKeys;
 import io.github.org4j.valkey.ValkeyScript;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -62,7 +62,7 @@ class OtpAutoConfigurationTest {
 
     @Test
     void aLockoutReachesTheAppsListeners() {
-      var valkey = mock(ValkeyKeys.class);
+      ValkeyKeys valkey = mock(ValkeyKeys.class);
       when(valkey.execute(
               ArgumentMatchers.<ValkeyScript<List<Long>>>any(), anyList(), any(Object[].class)))
           .thenReturn(List.of(-3L, 60_000L));
@@ -92,7 +92,7 @@ class OtpAutoConfigurationTest {
 
     @Test
     void anAppsOwnServiceIsKept() {
-      var own =
+      OtpService own =
           new OtpService(
               mock(ValkeyKeys.class),
               new OtpProperties(
@@ -195,7 +195,7 @@ class OtpAutoConfigurationTest {
               "org4j.otp.step-ttl=5m")
           .run(
               context -> {
-                var properties = context.getBean(OtpProperties.class);
+                OtpProperties properties = context.getBean(OtpProperties.class);
                 assertThat(properties.sendWaits()).containsEntry(7, Duration.ofMinutes(60));
                 assertThat(properties.stepTtl()).isEqualTo(Duration.ofMinutes(5));
               });
