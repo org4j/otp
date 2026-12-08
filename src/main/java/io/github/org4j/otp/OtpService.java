@@ -1,6 +1,6 @@
 package io.github.org4j.otp;
 
-import io.github.org4j.error.GeneralException;
+import io.github.org4j.error.exception.GeneralException;
 import io.github.org4j.valkey.ValkeyExceptionStatus;
 import io.github.org4j.valkey.ValkeyKeys;
 import io.github.org4j.valkey.ValkeyScript;
@@ -129,9 +129,9 @@ public class OtpService {
    * @throws GeneralException as {@link #issue(OtpRequest)}
    */
   public IssuedCode issue(OtpRequest request, String note, String code) {
-    var limits = limits(request);
+    List<OtpService.Limited> limits = limits(request);
     limits.forEach(this::check);
-    var args = new ArrayList<Object>();
+    ArrayList<Object> args = new ArrayList<Object>();
     args.add(String.valueOf(properties.maxSends()));
     args.add(String.valueOf(properties.sendWindow().toMillis()));
     args.add(codeHash(code, request.device()));
@@ -140,7 +140,7 @@ public class OtpService {
     args.add(String.valueOf(properties.resendAfter().toMillis()));
     args.add(note);
     args.addAll(waits(properties.sendWaits()));
-    var result =
+    List<Object> result =
         run(
             () ->
                 valkey.execute(
@@ -213,14 +213,14 @@ public class OtpService {
    *     which spends the code
    */
   public IssuedStep verifyForStep(OtpRequest request, String code) {
-    var ttl = properties.stepTtl();
+    Duration ttl = properties.stepTtl();
     if (ttl == null) {
       throw new IllegalStateException(OtpConstants.STEP_TTL_MISSING);
     }
-    var note = accept(request, code);
-    var bytes = new byte[OtpConstants.STEP_TOKEN_BYTES];
+    String note = accept(request, code);
+    byte[] bytes = new byte[OtpConstants.STEP_TOKEN_BYTES];
     RANDOM.nextBytes(bytes);
-    var token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     run(
         () ->
             valkey.execute(
@@ -240,7 +240,7 @@ public class OtpService {
    *     without Valkey
    */
   public SpentStep spendStep(OtpRequest request, String token) {
-    var result =
+    List<Object> result =
         run(
             () ->
                 valkey.execute(
@@ -254,9 +254,9 @@ public class OtpService {
   }
 
   private @Nullable String accept(OtpRequest request, String code) {
-    var flow = request.flow();
-    var lockout = properties.lockout() == null ? 0 : properties.lockout().toMillis();
-    var result =
+    String flow = request.flow();
+    long lockout = properties.lockout() == null ? 0 : properties.lockout().toMillis();
+    List<Object> result =
         run(
             () ->
                 valkey.execute(
@@ -276,7 +276,7 @@ public class OtpService {
       case -1 -> throw rejected(flow, new GeneralException(OtpExceptionStatus.OTP_INVALID));
       case -2 -> throw rejected(flow, refused(OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED, result));
       case -3 -> {
-        var e = refused(OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED, result);
+        GeneralException e = refused(OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED, result);
         // A failing listener must not turn the lockout answer into another error.
         try {
           locked.accept(
@@ -292,7 +292,7 @@ public class OtpService {
   }
 
   private void check(Limited limited) {
-    var result =
+    List<Object> result =
         run(
             () ->
                 valkey.execute(CHECK, limited.keys(), String.valueOf(limited.limit().maxSends())));
@@ -304,7 +304,7 @@ public class OtpService {
   }
 
   private void record(Limited limited) {
-    var args = new ArrayList<Object>();
+    ArrayList<Object> args = new ArrayList<Object>();
     args.add(String.valueOf(properties.sendWindow().toMillis()));
     args.add(String.valueOf(limited.limit().resendAfter().toMillis()));
     args.addAll(waits(limited.limit().sendWaits()));
@@ -318,7 +318,7 @@ public class OtpService {
   private record Limited(List<String> keys, OtpProperties.Limit limit) {}
 
   private List<Limited> limits(OtpRequest request) {
-    var limits = new ArrayList<Limited>(2);
+    ArrayList<OtpService.Limited> limits = new ArrayList<Limited>(2);
     if (request.device() != null && properties.devices() != null) {
       limits.add(
           limited(request.flow(), OtpConstants.KEY_DEVICE, request.device(), properties.devices()));
@@ -332,7 +332,7 @@ public class OtpService {
   }
 
   private Limited limited(String flow, String kind, String value, OtpProperties.Limit limit) {
-    var keys =
+    List<String> keys =
         keys(
             flow + ":" + kind,
             hash(kind + ":" + value),
@@ -345,7 +345,7 @@ public class OtpService {
     if (waits == null) {
       return List.of();
     }
-    var pairs = new ArrayList<String>();
+    ArrayList<String> pairs = new ArrayList<String>();
     new TreeMap<>(waits)
         .forEach(
             (nth, wait) -> {
@@ -368,7 +368,7 @@ public class OtpService {
   }
 
   private static GeneralException refused(OtpExceptionStatus status, List<Object> result) {
-    var wait = ((Number) result.get(1)).longValue();
+    long wait = ((Number) result.get(1)).longValue();
     return new GeneralException(status).retryAfter(Duration.ofMillis(Math.max(1, wait)));
   }
 
@@ -414,7 +414,7 @@ public class OtpService {
   }
 
   private String randomCode() {
-    var code = new StringBuilder(properties.length());
+    StringBuilder code = new StringBuilder(properties.length());
     for (int i = 0; i < properties.length(); i++) {
       code.append(alphabet.charAt(RANDOM.nextInt(alphabet.length())));
     }
@@ -423,18 +423,18 @@ public class OtpService {
 
   // Without a device the hash is 1.0.0's, so codes issued before an upgrade still work.
   private String codeHash(String code, @Nullable String device) {
-    var normalized = OtpConstants.HASH_CODE + code.toUpperCase(Locale.ROOT);
+    String normalized = OtpConstants.HASH_CODE + code.toUpperCase(Locale.ROOT);
     return hash(device == null ? normalized : normalized + OtpConstants.HASH_BOUND_TO + device);
   }
 
   private String stepHash(String token, @Nullable String device) {
-    var bound = OtpConstants.HASH_STEP + token;
+    String bound = OtpConstants.HASH_STEP + token;
     return hash(device == null ? bound : bound + OtpConstants.HASH_BOUND_TO + device);
   }
 
   private String hash(String value) {
     try {
-      var mac = Mac.getInstance(OtpConstants.HASH_ALGORITHM);
+      Mac mac = Mac.getInstance(OtpConstants.HASH_ALGORITHM);
       mac.init(key);
       return HexFormat.of().formatHex(mac.doFinal(value.getBytes(StandardCharsets.UTF_8)));
     } catch (GeneralSecurityException e) {

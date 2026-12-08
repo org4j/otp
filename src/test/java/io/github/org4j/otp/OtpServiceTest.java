@@ -10,7 +10,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import io.github.org4j.error.GeneralException;
+import io.github.org4j.error.exception.GeneralException;
 import io.github.org4j.valkey.ValkeyExceptionStatus;
 import io.github.org4j.valkey.ValkeyKeys;
 import io.github.org4j.valkey.ValkeyScript;
@@ -41,7 +41,7 @@ class OtpServiceTest {
     void aCodeHasTheConfiguredLengthAndOnlyDigits() {
       scriptAnswers(1, 0);
       assertThat(otp.issue("flow-a", "subject-1")).matches("\\d{6}");
-      var eight = new OtpService(valkey, properties("test-secret", 8), meters);
+      OtpService eight = new OtpService(valkey, properties("test-secret", 8), meters);
       assertThat(eight.issue("flow-a", "subject-1")).matches("\\d{8}");
       assertThat(meters.counter("org4j.otp.issued", "flow", "flow-a").count()).isEqualTo(2);
     }
@@ -122,8 +122,8 @@ class OtpServiceTest {
 
     @Test
     void theWrongCodeThatLocksTellsTheApp() {
-      var events = new ArrayList<OtpLocked>();
-      var told = new OtpService(valkey, properties("test-secret", 6), meters, events::add);
+      ArrayList<OtpLocked> events = new ArrayList<OtpLocked>();
+      OtpService told = new OtpService(valkey, properties("test-secret", 6), meters, events::add);
       scriptAnswers(-3, 900_000);
       assertRefused(
           () -> told.verify("f", "s", "123456"), OtpExceptionStatus.OTP_ATTEMPTS_EXCEEDED, 900_000);
@@ -132,7 +132,7 @@ class OtpServiceTest {
 
     @Test
     void aFailingLockoutListenerStillAnswersTheLockout(CapturedOutput output) {
-      var failing =
+      OtpService failing =
           new OtpService(
               valkey,
               properties("test-secret", 6),
@@ -212,8 +212,8 @@ class OtpServiceTest {
     @Test
     void aRightCodeOpensAStepForStepTtl() {
       scriptAnswers(1, 0);
-      var before = Instant.now();
-      var step = steps.verifyForStep(REQUEST, "123456");
+      Instant before = Instant.now();
+      IssuedStep step = steps.verifyForStep(REQUEST, "123456");
       assertThat(step.token()).matches("[A-Za-z0-9_-]{43}");
       assertThat(step.expiresAt())
           .isBetween(before.plus(Duration.ofMinutes(5)), Instant.now().plus(Duration.ofMinutes(5)));
@@ -277,8 +277,8 @@ class OtpServiceTest {
       scriptFails(new GeneralException(ValkeyExceptionStatus.VALKEY_UNAVAILABLE));
       assertUnavailable(() -> otp.issue("f", "s"));
       assertUnavailable(() -> otp.verify("f", "s", "123456"));
-      var steps = new OtpService(valkey, withSteps(Duration.ofMinutes(5)), meters);
-      var request = new OtpRequest("f", "s", "device-a", null);
+      OtpService steps = new OtpService(valkey, withSteps(Duration.ofMinutes(5)), meters);
+      OtpRequest request = new OtpRequest("f", "s", "device-a", null);
       assertUnavailable(() -> steps.verifyForStep(request, "123456"));
       assertUnavailable(() -> steps.spendStep(request, "token"));
     }
@@ -322,7 +322,7 @@ class OtpServiceTest {
   }
 
   private static OtpProperties withSteps(Duration stepTtl) {
-    var limits = properties("test-secret", 6);
+    OtpProperties limits = properties("test-secret", 6);
     return new OtpProperties(
         limits.secret(),
         limits.length(),
