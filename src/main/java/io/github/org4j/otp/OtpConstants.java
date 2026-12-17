@@ -14,25 +14,25 @@ public final class OtpConstants {
   static final String KEY_SENDS = "sends";
   static final String KEY_LAST = "last";
   static final String KEY_NOTE = "note";
-  static final String KEY_STEP = "step";
+  static final String KEY_FLOW_TOKEN = "flow-token";
   static final String KEY_DEVICE = "device";
   static final String KEY_ADDRESS = "address";
 
   static final String HASH_ALGORITHM = "HmacSHA256";
   static final String HASH_CODE = "code:";
   static final String HASH_SUBJECT = "subject:";
-  static final String HASH_STEP = "step:";
+  static final String HASH_FLOW_TOKEN = "flow-token:";
   static final String HASH_BOUND_TO = ":device:";
 
   static final String DIGITS = "0123456789";
   static final String NO_NOTE = "";
-  static final int STEP_TOKEN_BYTES = 32;
+  static final int FLOW_TOKEN_BYTES = 32;
 
   static final String ISSUE_SCRIPT = "otp/issue.lua";
   static final String VERIFY_SCRIPT = "otp/verify.lua";
   static final String CHECK_SCRIPT = "otp/check.lua";
   static final String RECORD_SCRIPT = "otp/record.lua";
-  static final String STEP_SCRIPT = "otp/step.lua";
+  static final String FLOW_TOKEN_SCRIPT = "otp/flow-token.lua";
   static final String SPEND_SCRIPT = "otp/spend.lua";
   static final String WITHDRAW_SCRIPT = "otp/withdraw.lua";
 
@@ -48,7 +48,8 @@ public final class OtpConstants {
   static final String LOG_LOCKED_UNHANDLED = "A lockout listener failed: {}";
   static final String SECRET_MISSING =
       "Set org4j.otp.secret: codes are stored as HMACs keyed with it.";
-  static final String STEP_TTL_MISSING = "Set org4j.otp.step-ttl to hand out step tokens.";
+  static final String FLOW_TOKEN_TTL_MISSING =
+      "Set org4j.otp.flow-token-ttl to hand out flow tokens.";
 
   private OtpConstants() {}
 }

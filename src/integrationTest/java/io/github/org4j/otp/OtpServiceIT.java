@@ -57,7 +57,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
       "org4j.otp.send-window=15m",
       "org4j.otp.resend-after=0s",
       "org4j.otp.key-prefix=otp",
-      "org4j.otp.step-ttl=5m"
+      "org4j.otp.flow-token-ttl=5m"
     })
 @Testcontainers
 class OtpServiceIT {
@@ -156,7 +156,7 @@ class OtpServiceIT {
     void aWithdrawnCodeOpensNothing() {
       String code = otp.issue(REQUEST, "request-1").code();
       otp.withdraw(REQUEST);
-      assertThatThrownBy(() -> otp.verifyForStep(REQUEST, code))
+      assertThatThrownBy(() -> otp.verifyForFlowToken(REQUEST, code))
           .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_EXPIRED));
       assertThat(redis.keys("otp:*"))
           .noneMatch(key -> key.endsWith(":code") || key.endsWith(":note"));
@@ -179,23 +179,24 @@ class OtpServiceIT {
   }
 
   @Nested
-  class Steps {
+  class FlowTokens {
 
     private static final OtpRequest REQUEST = new OtpRequest(FLOW, SUBJECT, "device-a", null);
 
     @Test
-    void aStepGivesBackItsCodesNoteOnce() {
-      IssuedStep step = otp.verifyForStep(REQUEST, otp.issue(REQUEST, "request-1").code());
-      assertThat(otp.spendStep(REQUEST, step.token()).note()).isEqualTo("request-1");
-      assertThatThrownBy(() -> otp.spendStep(REQUEST, step.token()))
-          .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_STEP_INVALID));
+    void aFlowTokenGivesBackItsCodesNoteOnce() {
+      IssuedFlowToken flowToken =
+          otp.verifyForFlowToken(REQUEST, otp.issue(REQUEST, "request-1").code());
+      assertThat(otp.spendFlowToken(REQUEST, flowToken.token()).note()).isEqualTo("request-1");
+      assertThatThrownBy(() -> otp.spendFlowToken(REQUEST, flowToken.token()))
+          .satisfies(e -> assertStatus(e, OtpExceptionStatus.FLOW_TOKEN_INVALID));
     }
 
     @Test
     void aNewCodeDropsTheLastCodesNote() {
       otp.issue(REQUEST, "request-1");
-      IssuedStep step = otp.verifyForStep(REQUEST, otp.issue(REQUEST).code());
-      assertThat(otp.spendStep(REQUEST, step.token()).note()).isNull();
+      IssuedFlowToken flowToken = otp.verifyForFlowToken(REQUEST, otp.issue(REQUEST).code());
+      assertThat(otp.spendFlowToken(REQUEST, flowToken.token()).note()).isNull();
     }
 
     @Test
@@ -205,42 +206,42 @@ class OtpServiceIT {
     }
 
     @Test
-    void aStepBelongsToItsFlowSubjectAndDevice() {
-      IssuedStep step = otp.verifyForStep(REQUEST, otp.issue(REQUEST).code());
+    void aFlowTokenBelongsToItsFlowSubjectAndDevice() {
+      IssuedFlowToken flowToken = otp.verifyForFlowToken(REQUEST, otp.issue(REQUEST).code());
       for (OtpRequest other :
           List.of(
               new OtpRequest("flow-b", SUBJECT, "device-a", null),
               new OtpRequest(FLOW, "subject-2", "device-a", null),
               new OtpRequest(FLOW, SUBJECT, "device-b", null))) {
-        assertThatThrownBy(() -> otp.spendStep(other, step.token()))
-            .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_STEP_INVALID));
+        assertThatThrownBy(() -> otp.spendFlowToken(other, flowToken.token()))
+            .satisfies(e -> assertStatus(e, OtpExceptionStatus.FLOW_TOKEN_INVALID));
       }
-      otp.spendStep(REQUEST, step.token());
+      otp.spendFlowToken(REQUEST, flowToken.token());
     }
 
     @Test
-    void aNewStepReplacesTheLastOne() {
-      IssuedStep first = otp.verifyForStep(REQUEST, otp.issue(REQUEST).code());
-      IssuedStep second = otp.verifyForStep(REQUEST, otp.issue(REQUEST).code());
-      assertThatThrownBy(() -> otp.spendStep(REQUEST, first.token()))
-          .satisfies(e -> assertStatus(e, OtpExceptionStatus.OTP_STEP_INVALID));
-      otp.spendStep(REQUEST, second.token());
+    void aNewFlowTokenReplacesTheLastOne() {
+      IssuedFlowToken first = otp.verifyForFlowToken(REQUEST, otp.issue(REQUEST).code());
+      IssuedFlowToken second = otp.verifyForFlowToken(REQUEST, otp.issue(REQUEST).code());
+      assertThatThrownBy(() -> otp.spendFlowToken(REQUEST, first.token()))
+          .satisfies(e -> assertStatus(e, OtpExceptionStatus.FLOW_TOKEN_INVALID));
+      otp.spendFlowToken(REQUEST, second.token());
     }
 
     @Test
-    void aStepWorksOnceEvenUnderConcurrentRequests() throws Exception {
-      IssuedStep step = otp.verifyForStep(REQUEST, otp.issue(REQUEST).code());
-      assertThat(twentyAtOnce(() -> otp.spendStep(REQUEST, step.token())))
-          .containsOnly(entry(ACCEPTED, 1L), entry(OtpExceptionStatus.OTP_STEP_INVALID, 19L));
+    void aFlowTokenWorksOnceEvenUnderConcurrentRequests() throws Exception {
+      IssuedFlowToken flowToken = otp.verifyForFlowToken(REQUEST, otp.issue(REQUEST).code());
+      assertThat(twentyAtOnce(() -> otp.spendFlowToken(REQUEST, flowToken.token())))
+          .containsOnly(entry(ACCEPTED, 1L), entry(OtpExceptionStatus.FLOW_TOKEN_INVALID, 19L));
     }
 
     @Test
-    void aStepLivesStepTtl() {
+    void aFlowTokenLivesItsTtl() {
       withService(
-          new String[] {"org4j.otp.step-ttl=2m"},
+          new String[] {"org4j.otp.flow-token-ttl=2m"},
           service -> {
-            service.verifyForStep(REQUEST, service.issue(REQUEST).code());
-            String key = redis.keys("otp:" + FLOW + ":*:step").iterator().next();
+            service.verifyForFlowToken(REQUEST, service.issue(REQUEST).code());
+            String key = redis.keys("otp:" + FLOW + ":*:flow-token").iterator().next();
             assertThat(redis.getExpire(key, TimeUnit.MILLISECONDS))
                 .isGreaterThan(Duration.ofMinutes(1).toMillis())
                 .isLessThanOrEqualTo(Duration.ofMinutes(2).toMillis());
@@ -249,13 +250,15 @@ class OtpServiceIT {
 
     @Test
     void neitherTheTokenNorTheSubjectIsStored() {
-      IssuedStep step = otp.verifyForStep(REQUEST, otp.issue(REQUEST, "request-1").code());
+      IssuedFlowToken flowToken =
+          otp.verifyForFlowToken(REQUEST, otp.issue(REQUEST, "request-1").code());
       Set<String> keys = redis.keys("otp:*");
-      assertThat(keys).noneMatch(key -> key.contains(SUBJECT) || key.contains(step.token()));
-      String stepKey = keys.stream().filter(key -> key.endsWith(":step")).findFirst().orElseThrow();
-      assertThat(redis.opsForHash().values(stepKey))
+      assertThat(keys).noneMatch(key -> key.contains(SUBJECT) || key.contains(flowToken.token()));
+      String flowTokenKey =
+          keys.stream().filter(key -> key.endsWith(":flow-token")).findFirst().orElseThrow();
+      assertThat(redis.opsForHash().values(flowTokenKey))
           .isNotEmpty()
-          .noneMatch(value -> value.toString().contains(step.token()));
+          .noneMatch(value -> value.toString().contains(flowToken.token()));
     }
   }
 
@@ -549,7 +552,7 @@ class OtpServiceIT {
             "org4j.otp.send-window=15m",
             "org4j.otp.resend-after=0s",
             "org4j.otp.key-prefix=otp",
-            "org4j.otp.step-ttl=5m")
+            "org4j.otp.flow-token-ttl=5m")
         .withPropertyValues(properties)
         .run(test::accept);
   }

@@ -202,69 +202,71 @@ class OtpServiceTest {
   }
 
   @Nested
-  class Steps {
+  class FlowTokens {
 
     private static final OtpRequest REQUEST = new OtpRequest("f", "s", "device-a", null);
 
-    private final OtpService steps =
-        new OtpService(valkey, withSteps(Duration.ofMinutes(5)), meters);
+    private final OtpService flowTokens =
+        new OtpService(valkey, withFlowTokens(Duration.ofMinutes(5)), meters);
 
     @Test
-    void aRightCodeOpensAStepForStepTtl() {
+    void aRightCodeIssuesAFlowTokenForItsTtl() {
       scriptAnswers(1, 0);
       Instant before = Instant.now();
-      IssuedStep step = steps.verifyForStep(REQUEST, "123456");
-      assertThat(step.token()).matches("[A-Za-z0-9_-]{43}");
-      assertThat(step.expiresAt())
+      IssuedFlowToken flowToken = flowTokens.verifyForFlowToken(REQUEST, "123456");
+      assertThat(flowToken.token()).matches("[A-Za-z0-9_-]{43}");
+      assertThat(flowToken.expiresAt())
           .isBetween(before.plus(Duration.ofMinutes(5)), Instant.now().plus(Duration.ofMinutes(5)));
       assertThat(meters.counter("org4j.otp.verified", "flow", "f").count()).isEqualTo(1);
     }
 
     @Test
-    void aWrongCodeOpensNoStep() {
+    void aWrongCodeIssuesNoFlowToken() {
       scriptAnswers(-1, 0);
-      assertRejected(() -> steps.verifyForStep(REQUEST, "000000"), OtpExceptionStatus.OTP_INVALID);
+      assertRejected(
+          () -> flowTokens.verifyForFlowToken(REQUEST, "000000"), OtpExceptionStatus.OTP_INVALID);
       verify(valkey, times(1))
           .execute(
               ArgumentMatchers.<ValkeyScript<List<Long>>>any(), anyList(), any(Object[].class));
     }
 
     @Test
-    void withoutStepTtlNoCodeIsSpent() {
-      assertThatThrownBy(() -> otp.verifyForStep(REQUEST, "123456"))
+    void withoutFlowTokenTtlNoCodeIsSpent() {
+      assertThatThrownBy(() -> otp.verifyForFlowToken(REQUEST, "123456"))
           .isInstanceOf(IllegalStateException.class)
-          .hasMessageContaining("org4j.otp.step-ttl");
+          .hasMessageContaining("org4j.otp.flow-token-ttl");
       verifyNoInteractions(valkey);
     }
 
     @Test
-    void aSpentStepGivesBackItsCodesNote() {
+    void aSpentFlowTokenGivesBackItsCodesNote() {
       when(valkey.execute(
               ArgumentMatchers.<ValkeyScript<List<Object>>>any(), anyList(), any(Object[].class)))
           .thenReturn(List.of(1L, 0L, "request-1"));
-      assertThat(steps.spendStep(REQUEST, "token").note()).isEqualTo("request-1");
+      assertThat(flowTokens.spendFlowToken(REQUEST, "token").note()).isEqualTo("request-1");
     }
 
     @Test
-    void aStepWithoutANoteGivesNone() {
+    void aFlowTokenWithoutANoteGivesNone() {
       scriptAnswers(1, 0);
-      assertThat(steps.spendStep(REQUEST, "token").note()).isNull();
+      assertThat(flowTokens.spendFlowToken(REQUEST, "token").note()).isNull();
     }
 
     @Test
-    void anUnknownOrSpentStepIsInvalid() {
+    void anUnknownOrSpentFlowTokenIsInvalid() {
       scriptAnswers(0, 0);
-      assertRejected(() -> steps.spendStep(REQUEST, "token"), OtpExceptionStatus.OTP_STEP_INVALID);
+      assertRejected(
+          () -> flowTokens.spendFlowToken(REQUEST, "token"), OtpExceptionStatus.FLOW_TOKEN_INVALID);
       assertThat(
               meters
-                  .counter("org4j.otp.rejected", "flow", "f", "reason", "OTP_STEP_INVALID")
+                  .counter("org4j.otp.rejected", "flow", "f", "reason", "FLOW_TOKEN_INVALID")
                   .count())
           .isEqualTo(1);
     }
 
     @Test
-    void aStepPrintsWithoutItsToken() {
-      assertThat(new IssuedStep("secret-token", Instant.EPOCH).toString())
+    void aFlowTokenPrintsWithoutItsToken() {
+      assertThat(new IssuedFlowToken("secret-token", Instant.EPOCH).toString())
           .doesNotContain("secret-token");
     }
   }
@@ -277,10 +279,10 @@ class OtpServiceTest {
       scriptFails(new GeneralException(ValkeyExceptionStatus.VALKEY_UNAVAILABLE));
       assertUnavailable(() -> otp.issue("f", "s"));
       assertUnavailable(() -> otp.verify("f", "s", "123456"));
-      OtpService steps = new OtpService(valkey, withSteps(Duration.ofMinutes(5)), meters);
+      OtpService flowTokens = new OtpService(valkey, withFlowTokens(Duration.ofMinutes(5)), meters);
       OtpRequest request = new OtpRequest("f", "s", "device-a", null);
-      assertUnavailable(() -> steps.verifyForStep(request, "123456"));
-      assertUnavailable(() -> steps.spendStep(request, "token"));
+      assertUnavailable(() -> flowTokens.verifyForFlowToken(request, "123456"));
+      assertUnavailable(() -> flowTokens.spendFlowToken(request, "token"));
     }
 
     @Test
@@ -321,7 +323,7 @@ class OtpServiceTest {
         "otp");
   }
 
-  private static OtpProperties withSteps(Duration stepTtl) {
+  private static OtpProperties withFlowTokens(Duration flowTokenTtl) {
     OtpProperties limits = properties("test-secret", 6);
     return new OtpProperties(
         limits.secret(),
@@ -337,7 +339,7 @@ class OtpServiceTest {
         null,
         null,
         null,
-        stepTtl);
+        flowTokenTtl);
   }
 
   private void scriptAnswers(long status, long millis) {

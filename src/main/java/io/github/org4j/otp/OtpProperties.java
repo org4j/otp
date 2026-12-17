@@ -36,7 +36,7 @@ import org.springframework.validation.annotation.Validated;
  *     {@code resend-after}
  * @param devices limits on codes requested from one device
  * @param addresses limits on codes requested from one network address
- * @param stepTtl how long a step token stays valid; needed only for step tokens
+ * @param flowTokenTtl how long a flow token stays valid; needed only for flow tokens
  */
 @Validated
 @ConfigurationProperties(OtpConstants.PROPERTIES_PREFIX)
@@ -54,7 +54,7 @@ public record OtpProperties(
     @Nullable Map<@Positive Integer, @NotNull @DurationMin(nanos = 0) Duration> sendWaits,
     @Nullable @Valid Limit devices,
     @Nullable @Valid Limit addresses,
-    @Nullable @DurationMin(millis = 1) Duration stepTtl) {
+    @Nullable @DurationMin(millis = 1) Duration flowTokenTtl) {
 
   // Several constructors: Spring binds through this one.
   @ConstructorBinding
@@ -87,7 +87,7 @@ public record OtpProperties(
         null);
   }
 
-  /** The 1.1.0 limits: no step tokens. */
+  /** The 1.1.0 limits: no flow tokens. */
   public OtpProperties(
       String secret,
       Integer length,

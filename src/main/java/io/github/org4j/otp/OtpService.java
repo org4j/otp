@@ -29,9 +29,9 @@ import org.slf4j.LoggerFactory;
 /**
  * Issues and checks one-time codes. Each call is one Lua script in Valkey, so the limits hold and a
  * code works once even under concurrent requests. Valkey keeps keyed hashes of the code, the
- * subject, the device, the address and the step token; only a code's note is kept as given.
+ * subject, the device, the address and the flow token; only a code's note is kept as given.
  *
- * <p>A flow has its own codes, limits and step tokens, and names the metrics. The subject is
+ * <p>A flow has its own codes, limits and flow tokens, and names the metrics. The subject is
  * compared exactly, so each spelling of it has limits of its own. A code is compared in any letter
  * case.
  */
@@ -45,7 +45,8 @@ public class OtpService {
   private static final ValkeyScript<List<Object>> VERIFY = script(OtpConstants.VERIFY_SCRIPT);
   private static final ValkeyScript<List<Object>> CHECK = script(OtpConstants.CHECK_SCRIPT);
   private static final ValkeyScript<List<Object>> RECORD = script(OtpConstants.RECORD_SCRIPT);
-  private static final ValkeyScript<List<Object>> STEP = script(OtpConstants.STEP_SCRIPT);
+  private static final ValkeyScript<List<Object>> FLOW_TOKEN =
+      script(OtpConstants.FLOW_TOKEN_SCRIPT);
   private static final ValkeyScript<List<Object>> SPEND = script(OtpConstants.SPEND_SCRIPT);
   private static final ValkeyScript<List<Object>> WITHDRAW = script(OtpConstants.WITHDRAW_SCRIPT);
 
@@ -112,9 +113,9 @@ public class OtpService {
   }
 
   /**
-   * As {@link #issue(OtpRequest)}, keeping {@code note} with the code; {@link #spendStep} gives it
-   * back. The note is stored as given, not hashed: an ID, say, never a secret. An empty note is
-   * none.
+   * As {@link #issue(OtpRequest)}, keeping {@code note} with the code; {@link #spendFlowToken}
+   * gives it back. The note is stored as given, not hashed: an ID, say, never a secret. An empty
+   * note is none.
    *
    * @throws GeneralException as {@link #issue(OtpRequest)}
    */
@@ -204,53 +205,54 @@ public class OtpService {
 
   /**
    * Accepts the code as {@link #verify(OtpRequest, String)} does and opens the flow's next step
-   * once, for {@code step-ttl}, to the same subject on the same device. The step replaces the
+   * once, for {@code flow-token-ttl}, to the same subject on the same device. The step replaces the
    * subject's earlier one in the flow and takes over the code's note.
    *
-   * @throws IllegalStateException if {@code step-ttl} is not set; the code is not checked
+   * @throws IllegalStateException if {@code flow-token-ttl} is not set; the code is not checked
    * @throws GeneralException as {@link #verify(OtpRequest, String)}; {@link
    *     OtpExceptionStatus#OTP_UNAVAILABLE} also when Valkey fails after the code was accepted,
    *     which spends the code
    */
-  public IssuedStep verifyForStep(OtpRequest request, String code) {
-    Duration ttl = properties.stepTtl();
+  public IssuedFlowToken verifyForFlowToken(OtpRequest request, String code) {
+    Duration ttl = properties.flowTokenTtl();
     if (ttl == null) {
-      throw new IllegalStateException(OtpConstants.STEP_TTL_MISSING);
+      throw new IllegalStateException(OtpConstants.FLOW_TOKEN_TTL_MISSING);
     }
     String note = accept(request, code);
-    byte[] bytes = new byte[OtpConstants.STEP_TOKEN_BYTES];
+    byte[] bytes = new byte[OtpConstants.FLOW_TOKEN_BYTES];
     RANDOM.nextBytes(bytes);
     String token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     run(
         () ->
             valkey.execute(
-                STEP,
-                subjectKeys(request, OtpConstants.KEY_STEP),
-                stepHash(token, request.device()),
+                FLOW_TOKEN,
+                subjectKeys(request, OtpConstants.KEY_FLOW_TOKEN),
+                flowTokenHash(token, request.device()),
                 String.valueOf(ttl.toMillis()),
                 note == null ? OtpConstants.NO_NOTE : note));
-    return new IssuedStep(token, Instant.now().plus(ttl));
+    return new IssuedFlowToken(token, Instant.now().plus(ttl));
   }
 
   /**
-   * Spends a step token from {@link #verifyForStep}; returning normally means the step may go on.
+   * Spends a flow token from {@link #verifyForFlowToken}; returning normally means the step may go
+   * on.
    *
-   * @throws GeneralException {@link OtpExceptionStatus#OTP_STEP_INVALID} if it is missing, spent,
+   * @throws GeneralException {@link OtpExceptionStatus#FLOW_TOKEN_INVALID} if it is missing, spent,
    *     expired, or for another flow, subject or device; {@link OtpExceptionStatus#OTP_UNAVAILABLE}
    *     without Valkey
    */
-  public SpentStep spendStep(OtpRequest request, String token) {
+  public SpentFlowToken spendFlowToken(OtpRequest request, String token) {
     List<Object> result =
         run(
             () ->
                 valkey.execute(
                     SPEND,
-                    subjectKeys(request, OtpConstants.KEY_STEP),
-                    stepHash(token, request.device())));
+                    subjectKeys(request, OtpConstants.KEY_FLOW_TOKEN),
+                    flowTokenHash(token, request.device())));
     if (status(result) != 1) {
-      throw rejected(request.flow(), new GeneralException(OtpExceptionStatus.OTP_STEP_INVALID));
+      throw rejected(request.flow(), new GeneralException(OtpExceptionStatus.FLOW_TOKEN_INVALID));
     }
-    return new SpentStep(note(result));
+    return new SpentFlowToken(note(result));
   }
 
   private @Nullable String accept(OtpRequest request, String code) {
@@ -427,8 +429,8 @@ public class OtpService {
     return hash(device == null ? normalized : normalized + OtpConstants.HASH_BOUND_TO + device);
   }
 
-  private String stepHash(String token, @Nullable String device) {
-    String bound = OtpConstants.HASH_STEP + token;
+  private String flowTokenHash(String token, @Nullable String device) {
+    String bound = OtpConstants.HASH_FLOW_TOKEN + token;
     return hash(device == null ? bound : bound + OtpConstants.HASH_BOUND_TO + device);
   }
 

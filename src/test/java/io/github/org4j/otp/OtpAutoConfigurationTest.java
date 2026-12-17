@@ -162,8 +162,8 @@ class OtpAutoConfigurationTest {
       "send-waits[3], -1s",
       "devices.max-sends, 0",
       "addresses.resend-after, -1s",
-      "step-ttl, 0s",
-      "step-ttl, 500us"
+      "flow-token-ttl, 0s",
+      "flow-token-ttl, 500us"
     })
     void anUnworkableOptionalLimitStopsStartup(String property, String value) {
       runner
@@ -192,12 +192,12 @@ class OtpAutoConfigurationTest {
               "org4j.otp.devices.resend-after=59s",
               "org4j.otp.addresses.max-sends=50",
               "org4j.otp.addresses.resend-after=0s",
-              "org4j.otp.step-ttl=5m")
+              "org4j.otp.flow-token-ttl=5m")
           .run(
               context -> {
                 OtpProperties properties = context.getBean(OtpProperties.class);
                 assertThat(properties.sendWaits()).containsEntry(7, Duration.ofMinutes(60));
-                assertThat(properties.stepTtl()).isEqualTo(Duration.ofMinutes(5));
+                assertThat(properties.flowTokenTtl()).isEqualTo(Duration.ofMinutes(5));
               });
     }
 
