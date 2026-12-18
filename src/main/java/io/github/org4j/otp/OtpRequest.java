@@ -5,9 +5,9 @@ import org.jspecify.annotations.Nullable;
 /**
  * Who asks for or checks a code.
  *
- * @param flow what the code is for; its codes, limits and step tokens are its own
+ * @param flow what the code is for; its codes, limits and flow tokens are its own
  * @param subject who gets the code; it is compared exactly
- * @param device the requesting device; a code and a step token work only from it. Requests from it
+ * @param device the requesting device; a code and a flow token work only from it. Requests from it
  *     are limited by {@code org4j.otp.devices}
  * @param address the requesting network address, limited by {@code org4j.otp.addresses}
  */

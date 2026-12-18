@@ -16,8 +16,8 @@ public enum OtpExceptionStatus implements StatusThrowable {
   OTP_RESEND_TOO_EARLY,
   /** Valkey can't be reached, so nothing is issued or accepted. */
   OTP_UNAVAILABLE,
-  /** The step token is missing, spent, expired, or for another flow, subject or device. */
-  OTP_STEP_INVALID;
+  /** The flow token is missing, spent, expired, or for another flow, subject or device. */
+  FLOW_TOKEN_INVALID;
 
   @Override
   public String getType() {

@@ -1,4 +1,4 @@
--- Spend a step token once. KEYS: step. ARGV: hash of the token to spend.
+-- Spend a flow token once. KEYS: flow-token. ARGV: hash of the token to spend.
 -- Returns {1, 0, note} or {1, 0} = spent, {0, 0} = missing, spent, unreadable or another token.
 local stored = redis.pcall('HGET', KEYS[1], 'token')
 local given = ARGV[1]

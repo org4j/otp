@@ -25,13 +25,13 @@ otp.verify(request, typedCode);
 
 `OtpLocked`, an application event, is published when wrong codes lock a subject.
 
-A right code can open the flow's next step instead. The step token works once, for `step-ttl`,
+A right code can open the flow's next step instead. The flow token works once, for `flow-token-ttl`,
 from the same subject and device, and gives back the note the code was issued with:
 
 ```java
 var issued = otp.issue(request, note); // an ID, say; never a secret
-var step = otp.verifyForStep(request, typedCode); // step.token() to the client, step.expiresAt()
-var spent = otp.spendStep(request, step.token()); // later, before the next step goes on
+var flowToken = otp.verifyForFlowToken(request, typedCode); // flowToken.token() to the client, flowToken.expiresAt()
+var spent = otp.spendFlowToken(request, flowToken.token()); // later, before the next step goes on
 spent.note(); // the note, or null if the code had none
 ```
 
@@ -58,17 +58,17 @@ nothing; the send still counts toward the limits.
 | a device or address reaches its own `max-sends` or wait | no new code for any subject from it |
 | Valkey can't be reached | nothing is issued or accepted, `OTP_UNAVAILABLE` |
 
-## How a step token behaves
+## How a flow token behaves
 
 | When | Then |
 |---|---|
 | a code is issued with a note | the note lives as long as the code; a new code without one drops it |
 | the code is accepted by `verify` | its note is dropped |
-| the code is accepted by `verifyForStep` | a step token for `step-ttl` replaces the subject's last one in that flow, and takes the note |
-| the step token is spent | the step may go on, once; the note comes back |
-| it is spent again, after `step-ttl`, or in another flow, for another subject or from another device | `OTP_STEP_INVALID` |
-| two requests spend it at once | one goes on, the other gets `OTP_STEP_INVALID` |
-| `step-ttl` is not set | `verifyForStep` throws `IllegalStateException` before checking the code |
+| the code is accepted by `verifyForFlowToken` | a flow token for `flow-token-ttl` replaces the subject's last one in that flow, and takes the note |
+| the flow token is spent | the step may go on, once; the note comes back |
+| it is spent again, after `flow-token-ttl`, or in another flow, for another subject or from another device | `FLOW_TOKEN_INVALID` |
+| two requests spend it at once | one goes on, the other gets `FLOW_TOKEN_INVALID` |
+| `flow-token-ttl` is not set | `verifyForFlowToken` throws `IllegalStateException` before checking the code |
 | Valkey fails after the code was accepted | `OTP_UNAVAILABLE`, and the code is spent: ask for a new one |
 
 ## What Valkey keeps
@@ -80,12 +80,12 @@ nothing; the send still counts toward the limits.
 | `…:sends` | codes sent in this send window |
 | `…:last` | set for the wait after a code |
 | `…:note` | the code's note as given, for `ttl`; `withdraw` deletes it with the code |
-| `…:step` | hash of the step token, and the note, for `step-ttl` |
+| `…:flow-token` | hash of the flow token, and the note, for `flow-token-ttl` |
 | `<key-prefix>:<flow>:device:{<device hash>}:sends`, `…:last` | the same for a device; `address` for a network address |
 
 Every hash is HMAC-SHA256 keyed with `org4j.otp.secret`, with `code:`, `subject:`, `device:`,
-`address:` or `step:` before hashing, so nothing stored can be read back but the note. The hash of a
-code or a step token includes its device. Hashes are compared in constant time. A subject's keys
+`address:` or `flow-token:` before hashing, so nothing stored can be read back but the note. The hash of a
+code or a flow token includes its device. Hashes are compared in constant time. A subject's keys
 share one hash tag, so the scripts run on a Valkey Cluster too.
 
 ## Properties
@@ -109,7 +109,7 @@ naming the property.
 | `org4j.otp.send-waits[n]` | wait after the nth code in a window, when longer than `resend-after` |
 | `org4j.otp.devices.max-sends`, `.resend-after`, `.send-waits[n]` | the same limits per device, across subjects |
 | `org4j.otp.addresses.max-sends`, `.resend-after`, `.send-waits[n]` | the same limits per network address |
-| `org4j.otp.step-ttl` | how long a step token stays valid; needed only for step tokens |
+| `org4j.otp.flow-token-ttl` | how long a flow token stays valid; needed only for flow tokens |
 
 Device and address limits are checked before the code and counted after it is issued, so a few
 concurrent requests can pass the same last slot.
@@ -124,7 +124,7 @@ concurrent requests can pass the same last slot.
 | `OTP_SEND_LIMIT` | 429 | too many codes sent in this window; `Retry-After` |
 | `OTP_RESEND_TOO_EARLY` | 429 | a code was just sent; `Retry-After` |
 | `OTP_UNAVAILABLE` | 503 | Valkey can't be reached |
-| `OTP_STEP_INVALID` | 400 | the step token is missing, spent, expired, or another flow's, subject's or device's |
+| `FLOW_TOKEN_INVALID` | 400 | the flow token is missing, spent, expired, or another flow's, subject's or device's |
 
 ## Metrics
 
